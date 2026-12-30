@@ -1,0 +1,5 @@
+# 核心与文档导入零依赖（Word 标准库解析）；服务层需要 fastapi/uvicorn，
+# PDF 解析需要 pypdf。
+fastapi
+uvicorn
+pypdf

@@ -1,0 +1,18 @@
+# promptfoo 评测配置：npx promptfoo@latest eval -c evals/promptfooconfig.yaml
+# 需要环境变量 DEEPSEEK_API_KEY；场景与 evals/scenarios.json 对应，
+# 完整消融（开/关裁决）仍用 python -m agent.cli --eval。
+description: 记忆冲突裁决评测
+providers:
+  - id: openai:chat:deepseek-v4-flash
+    config:
+      apiBaseUrl: https://api.deepseek.com
+      apiKeyEnvar: DEEPSEEK_API_KEY
+prompts:
+  - "{{question}}"
+tests:
+  - vars: {question: "我12月考六级，后来改到明年3月了。我什么时候考六级？"}
+    assert:
+      - type: contains
+        value: "3月"
+      - type: not-contains
+        value: "12月考"

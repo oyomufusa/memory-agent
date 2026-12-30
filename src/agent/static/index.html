@@ -1,0 +1,1519 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>知识管理智能体</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { font-family: "Microsoft YaHei", system-ui, sans-serif; background: #fff; color: #1a1a1a; height: 100vh; display: flex; }
+  /* 浅色侧边栏（参考 Claude/Codex） */
+  #nav { width: 260px; background: #f9f9f8; border-right: 1px solid #ececec; display: flex; flex-direction: column; padding: 16px 12px; flex-shrink: 0; }
+  #nav .logo { padding: 4px 10px 16px; font-size: 15px; font-weight: 600; }
+  #nav .logo small { display: block; font-size: 11px; color: #999; font-weight: 400; margin-top: 2px; }
+  #nav button.item { background: none; border: 0; color: #333; text-align: left; padding: 9px 10px; font-size: 14px; cursor: pointer; border-radius: 8px; width: 100%; }
+  #nav button.item:hover { background: #efefed; }
+  #nav button.item.active { background: #ececea; font-weight: 600; }
+  #nav .section { font-size: 12px; color: #999; padding: 18px 10px 6px; }
+  #nav-archives { flex: 1; overflow-y: auto; }
+  .nav-archive { padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; color: #444; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nav-archive:hover { background: #efefed; }
+  .nav-archive.active { background: #ececea; color: #111; font-weight: 600; }
+  main { flex: 1; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
+  .page { display: none; flex: 1; overflow-y: auto; }
+  .page.active { display: block; }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 36px 24px; }
+  h2 { font-size: 20px; margin-bottom: 18px; font-weight: 600; }
+  .meta { font-size: 12px; color: #999; }
+  .click { cursor: pointer; }
+  .card.click:hover, .line.click:hover { border-color: #bbb; background: #fcfcfa; }
+  .card { background: #fff; border: 1px solid #e8e8e8; border-radius: 14px; padding: 16px; }
+  .card.superseded { opacity: .45; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 14px; }
+  .tag { display: inline-block; font-size: 11px; background: #f0f0ef; border-radius: 99px; padding: 2px 9px; margin-right: 6px; color: #555; }
+  .tag.dark { background: #1a1a1a; color: #fff; }
+  .btn { background: #1a1a1a; color: #fff; border: 0; border-radius: 10px; padding: 10px 18px; font-size: 14px; cursor: pointer; }
+  .btn.ghost { background: #fff; color: #333; border: 1px solid #ddd; }
+  /* 大输入框（参考图居中圆角框） */
+  .composer { position: relative; border: 1px solid #e0e0e0; border-radius: 24px; box-shadow: 0 4px 24px rgba(0,0,0,.06); padding: 14px 16px 10px; background: #fff; }
+  .composer textarea { width: 100%; border: 0; outline: 0; resize: none; font-size: 15px; font-family: inherit; line-height: 1.6; max-height: 160px; }
+  .composer .row { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+  .plus { width: 34px; height: 34px; border-radius: 50%; border: 1px solid #e0e0e0; background: #fff; font-size: 18px; cursor: pointer; display: flex; align-items: center; justify-content: center; color: #333; flex-shrink: 0; }
+  .plus:hover { background: #f5f5f4; }
+  .send { margin-left: auto; width: 36px; height: 36px; border-radius: 50%; border: 0; background: #1a1a1a; color: #fff; font-size: 16px; cursor: pointer; flex-shrink: 0; }
+  .send:disabled { opacity: .3; }
+  /* 首页 */
+  .hero { text-align: center; padding-top: 9vh; }
+  .hero h1 { font-size: 32px; font-weight: 500; margin-bottom: 28px; }
+  .hero .composer { text-align: left; max-width: 720px; margin: 0 auto; }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 28px auto 0; max-width: 720px; text-align: left; }
+  .stats .num { font-size: 26px; font-weight: 700; }
+  .stats h3 { font-size: 12px; color: #999; margin-bottom: 6px; font-weight: 500; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 14px auto 0; max-width: 720px; text-align: left; }
+  .two h3 { font-size: 13px; color: #888; margin-bottom: 10px; font-weight: 500; }
+  .line { padding: 7px 0; border-bottom: 1px solid #f0f0f0; font-size: 14px; line-height: 1.6; }
+  .preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .kw { margin-top: 5px; }
+  .nav-archive { display: flex; align-items: center; gap: 4px; }
+  .nav-archive .t { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nav-archive .act { display: none; border: 0; background: none; cursor: pointer; color: #888; font-size: 13px; padding: 2px 4px; }
+  .nav-archive:hover .act { display: block; }
+  .nav-archive .act:hover { color: #111; }
+  .line:last-child { border-bottom: 0; }
+  /* 对话 */
+  #page-chat.active { display: flex; flex-direction: column; }
+  #chat-title { padding: 16px 24px; font-weight: 600; font-size: 15px; }
+  #messages { flex: 1; overflow-y: auto; }
+  #messages .inner { max-width: 760px; margin: 0 auto; padding: 10px 24px 24px; }
+  .msg { margin-bottom: 22px; line-height: 1.75; font-size: 15px; }
+  .msg.user { display: flex; justify-content: flex-end; }
+  .msg.user .bubble { background: #f0f0ef; border-radius: 18px; padding: 10px 16px; max-width: 75%; width: fit-content; white-space: pre-wrap; word-break: break-word; }
+  .msg.agent .bubble { white-space: pre-wrap; word-break: break-word; }
+  .msg .trace { font-size: 12px; color: #aaa; margin-top: 8px; font-family: Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
+  .thinking { color: #999; font-size: 14px; }
+  #composer-bar { padding: 8px 24px 22px; }
+  #composer-bar .composer { max-width: 760px; margin: 0 auto; }
+  /* 文档库 */
+  .toolbar { display: flex; gap: 10px; margin-bottom: 16px; }
+  .toolbar input { flex: 1; border: 1px solid #ddd; border-radius: 12px; padding: 11px 14px; font-size: 14px; }
+  .doc-card { cursor: pointer; }
+  .doc-card:hover { border-color: #bbb; }
+  .doc-card .t { font-weight: 600; margin-bottom: 8px; word-break: break-all; }
+  .doc-card .s { font-size: 13px; color: #666; line-height: 1.6; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin-bottom: 10px; }
+  #doc-detail .chunk { margin-bottom: 12px; line-height: 1.7; font-size: 14px; white-space: pre-wrap; }
+  .empty { color: #aaa; text-align: center; padding: 50px 0; }
+  .event { font-size: 12px; font-family: Consolas, monospace; padding: 6px 0; border-bottom: 1px dashed #eee; word-break: break-all; }
+  .replay-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .sel { border: 1px solid #e3e3e0; border-radius: 12px; padding: 9px 12px;
+    font-size: 14px; background: #fff; }
+  .stats-row { display: grid; grid-template-columns: repeat(3, 1fr);
+    gap: 14px; margin-bottom: 22px; }
+  .stat-card { background: #fff; border: 1px solid #ececea;
+    border-radius: 16px; padding: 18px 20px; }
+  .stat-card .num { font-size: 30px; font-weight: 700; }
+  .stat-card .lbl { color: #999; font-size: 13px; margin-top: 2px; }
+  .segmented { display: inline-flex; background: #f0f0ee; border-radius: 12px;
+    padding: 3px; margin-bottom: 20px; }
+  .seg { border: 0; background: none; padding: 7px 18px; border-radius: 9px;
+    font-size: 14px; cursor: pointer; color: #666; }
+  .seg.active { background: #fff; color: #111; font-weight: 600;
+    box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .deck-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 14px; }
+  .deck-card { background: #fff; border: 1px solid #ececea; border-radius: 16px;
+    padding: 20px; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+  .deck-card:hover { border-color: #ccc; box-shadow: 0 4px 16px rgba(0,0,0,.05); }
+  .deck-card .name { font-weight: 600; font-size: 16px; margin-bottom: 14px;
+    word-break: break-all; }
+  .deck-card .due-num { font-size: 34px; font-weight: 700; line-height: 1; }
+  .deck-card .due-lbl { color: #999; font-size: 13px; margin: 4px 0 14px; }
+  .bar { height: 6px; background: #f0f0ee; border-radius: 3px; overflow: hidden; }
+  .bar > div { height: 100%; background: #111; border-radius: 3px; }
+  .deck-actions { display: flex; gap: 4px; margin-top: 14px; opacity: 0;
+    transition: opacity .15s; }
+  .deck-card:hover .deck-actions { opacity: 1; }
+  .deck-actions button { border: 0; background: #f6f6f4; border-radius: 8px;
+    padding: 5px 10px; font-size: 12px; cursor: pointer; color: #555; }
+  .deck-actions button:hover { background: #ececea; color: #111; }
+  .composer.dragover { border-color: #111; background: #fafafa;
+    box-shadow: 0 0 0 3px rgba(0,0,0,.08); }
+  .cmd-menu { position: absolute; bottom: calc(100% + 8px); left: 0; right: 0;
+    background: #fff; border: 1px solid #e6e6e3; border-radius: 14px;
+    box-shadow: 0 8px 30px rgba(0,0,0,.1); padding: 6px; z-index: 50;
+    max-height: 260px; overflow-y: auto; }
+  .cmd-item { padding: 8px 12px; border-radius: 9px; cursor: pointer;
+    display: flex; gap: 10px; font-size: 14px; }
+  .cmd-item.sel, .cmd-item:hover { background: #f4f4f2; }
+  .cmd-item .d { color: #999; }
+  .bubble pre { background: #f6f6f4; border-radius: 10px; padding: 12px;
+    overflow-x: auto; font-size: 13px; position: relative; }
+  .bubble code { background: #f0f0ee; border-radius: 5px; padding: 1px 5px;
+    font-size: .92em; }
+  .bubble pre code { background: none; padding: 0; }
+  .code-copy { position: absolute; top: 6px; right: 6px; border: 0;
+    background: #fff; border-radius: 7px; padding: 3px 9px; font-size: 12px;
+    cursor: pointer; color: #666; }
+  .flashcard { border: 1px solid #e8e8e8; border-radius: 20px; padding: 36px 32px; min-height: 220px; cursor: pointer; background: #fff; }
+  .flashcard .q { font-size: 19px; line-height: 1.7; font-weight: 600; }
+  .flashcard .a { margin-top: 20px; padding-top: 20px; border-top: 1px solid #f0f0f0; font-size: 16px; line-height: 1.8; white-space: pre-wrap; }
+  .rate-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 16px; }
+  .rate-row button { border: 1px solid #e0e0e0; background: #fff; border-radius: 14px; padding: 12px 0; cursor: pointer; font-size: 15px; }
+  .rate-row button:hover { background: #f5f5f4; }
+  .rate-row small { display: block; color: #999; font-size: 12px; margin-top: 3px; }
+  section.block { margin-bottom: 30px; }
+  section.block h3 { font-size: 15px; margin-bottom: 12px; }
+</style>
+</head>
+<body>
+<nav id="nav">
+  <div class="logo">知识管理智能体<small>资料存档 · 记忆卡片</small></div>
+  <button class="item" id="new-archive">＋ 新建存档</button>
+  <button class="item active" data-page="home">首页</button>
+  <button class="item" data-page="chat">对话</button>
+  <button class="item" data-page="docs">文档库</button>
+  <button class="item" data-page="tasks">事务</button>
+  <button class="item" data-page="graph">图谱</button>
+  <button class="item" data-page="review">复习 <span id="due-badge"></span></button>
+  <div class="section">存档</div>
+  <div id="nav-archives"></div>
+  <button class="item" data-page="settings">设置</button>
+</nav>
+<main>
+  <!-- 首页 -->
+  <div id="page-home" class="page active">
+    <div class="wrap hero">
+      <h1 id="greeting">今天想存点什么？</h1>
+      <div class="composer">
+        <textarea id="quick-input" rows="2" placeholder="输入指令、粘贴资料，或贴一个 GitHub 链接…"></textarea>
+        <div class="row">
+          <label class="plus" title="添加文件">＋<input type="file" id="home-upload" multiple accept=".pdf,.docx,.txt,.md,.markdown,.csv,.log" hidden></label>
+          <span class="meta">文件 / GitHub 链接都会拆成卡片存档</span>
+          <button class="send" id="quick-send">↑</button>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="card click" onclick="showPage('chat')"><h3>资料存档</h3><div class="num" id="stat-archives">-</div></div>
+        <div class="card click" onclick="showPage('docs')"><h3>文档</h3><div class="num" id="stat-docs">-</div></div>
+        <div class="card click" onclick="showPage('settings')"><h3>有效记忆</h3><div class="num" id="stat-memories">-</div></div>
+        <div class="card click" onclick="showPage('review')"><h3>闪卡（待复习）</h3><div class="num" id="stat-flashcards">-</div></div>
+      </div>
+      <div class="two">
+        <div class="card"><h3 class="click" onclick="showPage('docs')">最近文档 →</h3><div id="home-docs"></div></div>
+        <div class="card"><h3 class="click" onclick="showPage('settings')">记忆摘要（偏好）→</h3><div id="home-prefs"></div></div>
+      </div>
+      <div class="two">
+        <div class="card"><h3 class="click" onclick="showPage('tasks')">任务与计划 →</h3><div id="home-tasks"></div></div>
+        <div class="card"><h3 class="click" onclick="showPage('settings')">最近记忆 →</h3><div id="home-recent"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 对话 -->
+  <div id="page-chat" class="page">
+    <div id="chat-title">选择或新建一个存档</div>
+    <div id="messages"><div class="inner" id="messages-inner">
+      <div class="empty">一个对话就是一个资料存档。<br>把文件、GitHub 链接和想法都放进来，我会精加工成卡片。</div>
+    </div></div>
+    <div id="composer-bar">
+      <div class="composer">
+        <textarea id="chat-input" rows="2" placeholder="输入消息，粘贴资料，或贴 GitHub 链接让我总结…"></textarea>
+        <div class="row">
+          <label class="plus" title="添加文件">＋<input type="file" id="chat-upload" multiple accept=".pdf,.docx,.txt,.md,.markdown,.csv,.log" hidden></label>
+          <label class="meta"><input type="checkbox" id="extract"> 自动提炼记忆</label>
+          <button class="send" id="send">↑</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 文档库 -->
+  <div id="page-docs" class="page">
+    <div class="wrap">
+      <h2>文档库</h2>
+      <div class="toolbar">
+        <input type="text" id="doc-search" placeholder="搜索知识点，回车确认…">
+        <input type="text" id="github-url" placeholder="贴 GitHub 仓库链接导入…" style="flex:1">
+        <button class="btn ghost" id="github-import">导入仓库</button>
+        <label class="btn" style="cursor:pointer">＋ 添加文档
+          <input type="file" id="upload" multiple accept=".pdf,.docx,.txt,.md,.markdown,.csv,.log" hidden>
+        </label>
+      </div>
+      <p class="meta" id="upload-status" style="margin-bottom:14px">支持 PDF / Word / txt / md / GitHub 仓库，自动拆知识点存档；重新导入同名文件，旧知识点整批失效。</p>
+      <div id="doc-grid" class="grid"></div>
+      <div id="doc-detail" style="display:none"></div>
+    </div>
+  </div>
+
+  <!-- 事务 -->
+  <div id="page-tasks" class="page">
+    <div class="wrap">
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <h2>事务</h2>
+        <button class="ghostbtn" onclick="reminderSettings()">🔔 提醒设置</button>
+      </div>
+      <div style="display:flex;gap:8px;margin-bottom:18px">
+        <input id="task-input" placeholder="加一条待办，回车确认"
+          style="flex:1;border:1px solid #e3e3e0;border-radius:12px;padding:11px 14px;font-size:14px">
+        <input id="task-due" type="date" class="sel">
+        <button class="btn" id="task-add">添加</button>
+      </div>
+      <div id="task-list"></div>
+    </div>
+  </div>
+
+  <!-- 复习 -->
+  <div id="page-review" class="page">
+    <div class="wrap" style="max-width:980px">
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px">
+        <h2 style="margin:0;flex:1">复习</h2>
+        <select id="gen-archive" class="sel"><option value="">全部对话</option></select>
+        <button class="btn" id="gen-cards">＋ 生成闪卡</button>
+      </div>
+      <div class="meta" id="gen-status" style="margin-bottom:20px"></div>
+      <div class="stats-row" id="review-stats-row"></div>
+      <div id="review-area"></div>
+    </div>
+  </div>
+
+  <div id="page-graph" class="page">
+    <div class="wrap" style="max-width:980px">
+      <h2>知识图谱</h2>
+      <p class="meta" style="margin-bottom:14px">节点是有效记忆，连线是同存档 / 同主题 / 共享关键词。悬停看全文。</p>
+      <div id="graph-area" class="card" style="padding:0;overflow:hidden"></div>
+    </div>
+  </div>
+
+  <!-- 设置 -->
+  <div id="page-settings" class="page">
+    <div class="wrap">
+      <h2>设置</h2>
+      <section class="block"><h3>API 配置</h3>
+        <div class="card">
+          <div style="display:grid;gap:12px">
+            <label class="meta">模型 API Key <span id="cfg-MODEL_API_KEY-state"></span>
+              <input type="password" id="cfg-MODEL_API_KEY" placeholder="留空不修改" style="width:100%;border:1px solid #ddd;border-radius:10px;padding:10px;margin-top:4px"></label>
+            <label class="meta">模型名
+              <input type="text" id="cfg-MODEL_NAME" placeholder="deepseek-v4-flash" style="width:100%;border:1px solid #ddd;border-radius:10px;padding:10px;margin-top:4px"></label>
+            <label class="meta">接口地址（OpenAI 兼容）
+              <input type="text" id="cfg-MODEL_BASE_URL" placeholder="https://api.deepseek.com" style="width:100%;border:1px solid #ddd;border-radius:10px;padding:10px;margin-top:4px"></label>
+            <label class="meta">GitHub Token <span id="cfg-GITHUB_TOKEN-state"></span>
+              <input type="password" id="cfg-GITHUB_TOKEN" placeholder="留空不修改" style="width:100%;border:1px solid #ddd;border-radius:10px;padding:10px;margin-top:4px"></label>
+            <div><button class="btn" id="cfg-save">保存配置</button>
+            <span class="meta" id="cfg-status">保存后写入 .env 并立即生效，密钥不回显</span></div>
+          </div>
+        </div>
+      </section>
+      <section class="block"><h3>数据</h3>
+        <div class="card" style="display:flex;gap:8px;align-items:center">
+          <button class="btn ghost" onclick="exportData()">导出全部数据 (JSON)</button>
+          <label class="btn ghost" style="cursor:pointer">导入数据
+            <input type="file" accept=".json" style="display:none"
+              onchange="importData(this)"></label>
+          <span class="meta" id="data-status"></span>
+        </div>
+      </section>
+      <section class="block"><h3>矛盾检测</h3>
+        <div id="contradictions" class="meta">加载中…</div>
+      </section>
+      <section class="block"><h3>记忆管理</h3><div id="memory-list"></div></section>
+      <section class="block"><h3>策略回放（冲突裁决演示）</h3><div id="replay"></div></section>
+      <section class="block"><h3>决策存档（事件）</h3><div id="events"></div></section>
+    </div>
+  </div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+// 自设计弹窗（替代浏览器 prompt/confirm/alert）
+function showModal({title, message = "", fields = [], confirmText = "确定",
+                    danger = false}) {
+  return new Promise(resolve => {
+    const mask = document.createElement("div");
+    mask.style.cssText = "position:fixed;inset:0;background:rgba(20,20,20,.35);"
+      + "z-index:100;display:flex;align-items:center;justify-content:center";
+    const box = document.createElement("div");
+    box.style.cssText = "background:#fff;border-radius:18px;padding:24px;"
+      + "width:min(460px,92vw);box-shadow:0 20px 60px rgba(0,0,0,.2)";
+    box.innerHTML = '<div style="font-size:17px;font-weight:600;margin-bottom:6px">'
+      + esc(title) + "</div>"
+      + (message ? '<div style="color:#777;font-size:14px;line-height:1.6;'
+          + 'margin-bottom:14px;white-space:pre-wrap">' + esc(message) + "</div>" : "")
+      + fields.map((f, i) =>
+          '<label style="display:block;font-size:13px;color:#999;margin:10px 0 5px">'
+          + esc(f.label) + "</label>"
+          + (f.multiline
+            ? '<textarea data-i="' + i + '" rows="4" style="width:100%;'
+              + 'padding:10px 12px;border:1px solid #e3e3e0;border-radius:10px;'
+              + 'font:inherit;resize:vertical">' + esc(f.value || "") + "</textarea>"
+            : '<input data-i="' + i + '" value="' + esc(f.value || "")
+              + '" style="width:100%;padding:10px 12px;border:1px solid #e3e3e0;'
+              + 'border-radius:10px;font:inherit">')).join("")
+      + '<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:20px">'
+      + '<button data-act="cancel" style="border:1px solid #e3e3e0;background:#fff;'
+      + 'padding:9px 20px;border-radius:10px;cursor:pointer;font:inherit">取消</button>'
+      + '<button data-act="ok" style="border:0;color:#fff;padding:9px 22px;'
+      + 'border-radius:10px;cursor:pointer;font:inherit;background:'
+      + (danger ? "#c0392b" : "#111") + '">' + esc(confirmText) + "</button></div>";
+    mask.appendChild(box);
+    document.body.appendChild(mask);
+    const inputs = [...box.querySelectorAll("[data-i]")];
+    if (inputs.length) { inputs[0].focus(); inputs[0].select(); }
+    const close = val => { mask.remove(); resolve(val); };
+    box.querySelector('[data-act="cancel"]').onclick = () => close(null);
+    box.querySelector('[data-act="ok"]').onclick = () =>
+      close(fields.length ? inputs.map(el => el.value) : true);
+    mask.onclick = e => { if (e.target === mask) close(null); };
+    box.onkeydown = e => {
+      if (e.key === "Escape") close(null);
+      if (e.key === "Enter" && !e.shiftKey
+          && e.target.tagName !== "TEXTAREA") {
+        box.querySelector('[data-act="ok"]').click();
+      }
+    };
+  });
+}
+const askText = async (title, label, value = "", multiline = false) => {
+  const r = await showModal({title, fields: [{label, value, multiline}]});
+  return r ? r[0] : null;
+};
+const askConfirm = (title, message = "", confirmText = "删除") =>
+  showModal({title, message, confirmText, danger: true});
+const tellUser = (title, message = "") =>
+  showModal({title, message, confirmText: "知道了"});
+
+const get = u => fetch(u).then(r => {
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+});
+let currentArchive = null;
+
+document.querySelectorAll("#nav button[data-page]").forEach(btn => {
+  btn.onclick = () => showPage(btn.dataset.page);
+});
+function showPage(name) {
+  document.querySelectorAll("#nav button[data-page]").forEach(b =>
+    b.classList.toggle("active", b.dataset.page === name));
+  document.querySelectorAll(".page").forEach(p =>
+    p.classList.toggle("active", p.id === "page-" + name));
+  refresh();
+}
+
+function memoryLine(m) {
+  const badge = m.version > 1
+    ? '<span class="tag dark">v' + m.version + " · 已替代旧说法</span>" : "";
+  const kw = (m.keywords || []).map(k => '<span class="tag">' + esc(k) + "</span>").join("");
+  const go = m.archive_id
+    ? 'onclick="openArchive(' + m.archive_id + ')"'
+    : 'onclick="showPage(\'settings\')"';
+  return '<div class="line click" ' + go + '><div class="preview">' + esc(m.preview || m.content) + "</div> " + badge
+    + '<div class="kw">' + kw + "</div>"
+    + '<div class="meta">' + esc(m.layer) + (m.key ? " · " + esc(m.key) : "") + "</div></div>";
+}
+
+async function refresh() {
+  const [ov, arch, docs] = await Promise.all([
+    get("/api/overview"), get("/api/archives"), get("/api/documents")]);
+  $("#stat-archives").textContent = ov.archive_count;
+  $("#stat-docs").textContent = ov.document_count;
+  $("#stat-memories").textContent = ov.memory_count;
+  $("#stat-flashcards").textContent =
+    ov.flashcards.total + "（" + ov.flashcards.due + "）";
+  $("#home-docs").innerHTML = ov.documents.length
+    ? ov.documents.map(d => '<div class="line click" data-doc="' + esc(d.filename)
+        + '" onclick="showPage(\'docs\');openDoc(this.dataset.doc)">' + esc(d.filename)
+        + '<div class="meta">' + d.active_chunks + " 个知识点 · " + esc(d.imported_at.slice(0, 10)) + "</div></div>").join("")
+    : '<div class="meta">还没有文档</div>';
+  $("#home-prefs").innerHTML = ov.preferences.length
+    ? ov.preferences.map(memoryLine).join("") : '<div class="meta">还没有偏好记忆</div>';
+  $("#home-tasks").innerHTML = ov.tasks.length
+    ? ov.tasks.map(t => '<div class="line click" onclick="showPage(\'tasks\')">'
+        + (t.done ? "✓ " : "○ ") + esc(t.title)
+        + (t.due ? '<div class="meta">截止 ' + esc(t.due) + "</div>" : "")
+        + "</div>").join("")
+    : '<div class="meta">暂无任务</div>';
+  $("#home-recent").innerHTML = ov.recent_memories.length
+    ? ov.recent_memories.map(memoryLine).join("") : '<div class="meta">暂无记忆</div>';
+  const fc = ov.flashcards || {total: 0, due: 0};
+  $("#due-badge").textContent = fc.due ? "(" + fc.due + ")" : "";
+  renderArchives(arch.archives);
+  renderDocs(docs.documents);
+  renderSettings();
+}
+
+function renderArchives(list) {
+  $("#nav-archives").innerHTML = list.length ? list.map(a =>
+    '<div class="nav-archive' + (a.id === currentArchive ? " active" : "")
+    + '" title="' + esc(a.summary || a.title) + '" onclick="openArchive(' + a.id + ')">'
+    + '<span class="t">' + esc(a.title) + "</span>"
+    + '<button class="act" title="改名" onclick="renameArchive(event,' + a.id + ')">✎</button>'
+    + '<button class="act" title="删除" onclick="deleteArchive(event,' + a.id + ')">🗑</button></div>'
+  ).join("") : '<div class="meta" style="padding:4px 10px">还没有存档</div>';
+}
+
+async function openArchive(id) {
+  currentArchive = id;
+  showPage("chat");
+  const data = await get("/api/archives/" + id);
+  $("#chat-title").textContent = data.archive.title;
+  $("#messages-inner").innerHTML = data.messages.length ? "" :
+    '<div class="empty">把文件、GitHub 链接和想法放进来，我会精加工成卡片。</div>';
+  data.messages.forEach(m => addMsg(m.role, m.content));
+  renderArchives((await get("/api/archives")).archives);
+}
+
+async function ensureArchive() {
+  if (currentArchive) return currentArchive;
+  const a = await fetch("/api/archives", {method: "POST",
+    headers: {"Content-Type": "application/json"}, body: "{}"}).then(r => r.json());
+  currentArchive = a.id;
+  $("#messages-inner").innerHTML = "";
+  return a.id;
+}
+
+$("#new-archive").onclick = async () => {
+  currentArchive = null;
+  await ensureArchive();
+  showPage("chat");
+  $("#chat-title").textContent = "未命名存档";
+  $("#chat-input").focus();
+};
+
+const ICON_COPY = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+const ICON_EDIT = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
+const ICON_RETRY = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>';
+let lastUserText = "";
+function addMsg(role, text, trace) {
+  if (role === "user") lastUserText = text;
+  const div = document.createElement("div");
+  div.className = "msg " + (role === "user" ? "user" : "agent");
+  div.innerHTML = '<div class="bubble">'
+    + (role === "user" ? esc(text) : renderMd(text)) + "</div>"
+    + (trace ? '<div class="trace">' + esc(trace) + "</div>" : "")
+    + (text ? '<div class="msg-actions">'
+        + '<button title="复制" onclick="copyMsg(this)">' + ICON_COPY + "</button>"
+        + (role === "user"
+            ? '<button title="编辑重发" onclick="editMsg(this)">' + ICON_EDIT + "</button>"
+            : '<button title="重试" onclick="retryMsg()">' + ICON_RETRY + "</button>")
+        + "</div>" : "");
+  div.dataset.text = text;
+  $("#messages-inner").appendChild(div);
+  $("#messages").scrollTop = $("#messages").scrollHeight;
+  return div;
+}
+function copyMsg(btn) {
+  const text = btn.closest(".msg").dataset.text;
+  navigator.clipboard.writeText(text);
+  btn.style.color = "#111";
+  setTimeout(() => btn.style.color = "", 1200);
+}
+function editMsg(btn) {
+  const text = btn.closest(".msg").dataset.text;
+  const input = $("#chat-input");
+  input.value = text;
+  input.focus();
+}
+function retryMsg() {
+  if (lastUserText) sendChat(lastUserText);
+}
+
+async function sendChat(text) {
+  inputHistory.push(text);
+  histIdx = -1;
+  await ensureArchive();
+  addMsg("user", text);
+  const thinking = addMsg("assistant", "");
+  thinking.innerHTML = '<div class="thinking">思考中…（查记忆/调工具可能要几秒）</div>';
+  $("#send").disabled = true;
+  try {
+    abortCtl = new AbortController();
+    const r = await fetch("/api/archives/" + currentArchive + "/messages", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      signal: abortCtl.signal,
+      body: JSON.stringify({text, extract: $("#extract").checked})});
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.status);
+    const trace = (data.trace || []).map(t =>
+      "⚙ " + t.tool + "(" + JSON.stringify(t.arguments).slice(0, 120) + ")").join("\n")
+      + (data.extraction?.length ? "\n提炼 " + JSON.stringify(data.extraction) : "");
+    thinking.remove();
+    const msgEl = addMsg("assistant",
+      data.error ? "出错了：" + data.error
+                 : (data.answer || "（模型没有给出文字回答，请再发一次）"),
+      trace);
+    if (data.sources?.length) {
+      const bar = document.createElement("div");
+      bar.className = "sources";
+      bar.innerHTML = "来源：" + data.sources.map(x =>
+        '<span class="tag" title="' + esc(x.preview || "") + '">记忆#'
+        + x.id + (x.key ? " · " + esc(x.key) : "") + "</span>").join(" ");
+      msgEl.appendChild(bar);
+    }
+    if (data.archive) $("#chat-title").textContent = data.archive.title;
+  } catch (e) {
+    thinking.remove();
+    addMsg("assistant", e.name === "AbortError"
+      ? "已中断（Esc）。" : "请求失败：" + e.message + "。检查 uvicorn 还在不在跑。");
+  } finally {
+    abortCtl = null;
+    $("#send").disabled = false;
+    renderArchives((await get("/api/archives")).archives);
+  }
+}
+
+function bindComposer(inputId, sendId, onSend) {
+  const input = $(inputId);
+  $(sendId).onclick = () => {
+    const t = input.value.trim();
+    if (t) { input.value = ""; onSend(t); }
+  };
+  input.onkeydown = e => {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $(sendId).click(); }
+  };
+}
+bindComposer("#chat-input", "#send", sendChat);
+bindComposer("#quick-input", "#quick-send", async t => {
+  currentArchive = null;
+  showPage("chat");
+  $("#messages-inner").innerHTML = "";
+  sendChat(t);
+});
+
+async function uploadFiles(files) {
+  await ensureArchive();
+  showPage("chat");
+  for (const f of files) {
+    addMsg("user", "📄 " + f.name);
+    const thinking = addMsg("assistant", "");
+    thinking.innerHTML = '<div class="thinking">正在拆知识点存档…</div>';
+    try {
+      const r = await fetch("/api/import?filename=" + encodeURIComponent(f.name)
+        + "&archive_id=" + currentArchive, {method: "POST", body: f});
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.detail || r.status);
+      thinking.remove();
+      addMsg("assistant", "已导入《" + data.filename + "》，拆出 " + data.chunks
+        + " 个知识点存档" + (data.replaced ? "，旧版 " + data.replaced + " 条已失效" : "")
+        + "。可以直接让我总结，或问里面的内容。");
+    } catch (err) {
+      thinking.remove();
+      addMsg("assistant", "导入失败：" + err.message);
+    }
+  }
+  refresh();
+}
+$("#chat-upload").onchange = e => { uploadFiles([...e.target.files]); e.target.value = ""; };
+$("#home-upload").onchange = e => { uploadFiles([...e.target.files]); e.target.value = ""; };
+$("#upload").onchange = async e => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  for (const f of files) {
+    $("#upload-status").textContent = "正在导入 " + f.name + " …";
+    try {
+      const r = await fetch("/api/import?filename=" + encodeURIComponent(f.name),
+        {method: "POST", body: f});
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.detail || r.status);
+      $("#upload-status").textContent = "已导入 " + data.filename + "：拆出 "
+        + data.chunks + " 个知识点"
+        + (data.replaced ? "，旧版 " + data.replaced + " 条已失效" : "");
+    } catch (err) {
+      $("#upload-status").textContent = "导入失败 " + f.name + "：" + err.message;
+    }
+    refresh();
+  }
+};
+
+$("#github-import").onclick = async () => {
+  const url = $("#github-url").value.trim();
+  if (!url) return;
+  $("#upload-status").textContent = "正在抓取 " + url + " …";
+  try {
+    const r = await fetch("/api/import-url", {method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({url})});
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.status);
+    $("#github-url").value = "";
+    $("#upload-status").textContent = "已导入 " + data.filename + "：拆出 "
+      + data.chunks + " 个知识点";
+  } catch (err) {
+    $("#upload-status").textContent = "导入失败：" + err.message;
+  }
+  refresh();
+};
+
+async function renderDocs(list) {
+  if (!list) list = (await get("/api/documents")).documents;
+  $("#doc-detail").style.display = "none";
+  $("#doc-grid").style.display = "grid";
+  $("#doc-grid").innerHTML = list.length ? list.map(d =>
+    '<div class="card doc-card" onclick="openDoc(\'' + esc(d.filename).replace(/'/g, "\\'") + '\')">'
+    + '<div class="t">' + esc(d.filename) + "</div>"
+    + '<div class="s">' + esc(d.summary) + "</div>"
+    + '<div class="kw" style="margin-bottom:8px">'
+    + (d.keywords || []).map(k => '<span class="tag">' + esc(k) + "</span>").join("") + "</div>"
+    + '<span class="tag">' + d.active_chunks + " 个知识点</span>"
+    + '<span class="tag">' + esc(d.imported_at.slice(0, 10)) + "</span>"
+    + '<div style="margin-top:10px">'
+    + '<button style="border:0;background:none;cursor:pointer;color:#999" '
+    + 'onclick="renameDoc(event,\'' + esc(d.filename).replace(/'/g, "\\'") + '\')">✎ 改名</button> '
+    + '<button style="border:0;background:none;cursor:pointer;color:#999" '
+    + 'onclick="deleteDoc(event,\'' + esc(d.filename).replace(/'/g, "\\'") + '\')">🗑 删除</button>'
+    + "</div></div>"
+  ).join("") : '<div class="empty">还没有文档</div>';
+}
+
+async function openDoc(filename) {
+  const data = await get("/api/documents/" + encodeURIComponent(filename));
+  $("#doc-grid").style.display = "none";
+  const el = $("#doc-detail");
+  el.style.display = "block";
+  el.innerHTML = '<p style="margin-bottom:16px"><a href="#" onclick="refresh();return false">← 返回文档库</a>'
+    + "　<b>" + esc(filename) + "</b> "
+    + '<button class="btn ghost" data-doc="' + esc(filename)
+    + '" onclick="genCardsForDoc(this.dataset.doc)">从这篇生成闪卡</button></p>'
+    + data.chunks.map(c =>
+      '<div class="card chunk' + (c.status === "superseded" ? " superseded" : "") + '">'
+      + esc(c.content)
+      + '<div class="meta" style="margin-top:8px">' + esc(c.key) + " · v" + c.version
+      + (c.status === "superseded" ? " · 已失效（被新版替代）" : " · 有效") + "</div></div>"
+    ).join("");
+}
+
+$("#doc-search").onkeydown = async e => {
+  if (e.key !== "Enter") return;
+  const q = e.target.value.trim();
+  if (!q) { refresh(); return; }
+  const data = await get("/api/memories?q=" + encodeURIComponent(q));
+  $("#doc-detail").style.display = "none";
+  $("#doc-grid").style.display = "grid";
+  $("#doc-grid").innerHTML = data.memories.length ? data.memories.map(m =>
+    '<div class="card"><div style="font-size:14px;line-height:1.6">' + esc(m.content) + "</div>"
+    + '<div style="margin-top:8px"><span class="tag">' + esc(m.layer) + "</span>"
+    + '<span class="tag">' + esc(m.source) + "</span></div></div>"
+  ).join("") : '<div class="empty">没搜到</div>';
+};
+
+async function renderSettings() {
+  const contra = await get("/api/contradictions");
+  $("#contradictions").innerHTML = contra.items.length
+    ? contra.items.map(g =>
+        '<div class="card" style="margin-bottom:8px">'
+        + '<div class="meta">⚠ ' + (g.type === "sibling_keys"
+            ? "同主题多键并存（key 漂移嫌疑）" : "内容高度重叠")
+        + "</div>" + g.items.map(i =>
+            '<div class="preview">' + esc(i.key) + "：" + esc(i.content)
+            + "</div>").join("") + "</div>").join("")
+    : "没有发现潜在矛盾 ✓";
+  const cfg = await get("/api/settings");
+  for (const key of ["MODEL_API_KEY", "GITHUB_TOKEN"]) {
+    const el = $("#cfg-" + key + "-state");
+    if (el) el.textContent = cfg[key].configured
+      ? "（已配置 " + cfg[key].hint + "）" : "（未配置）";
+  }
+  if (cfg.MODEL_NAME.value) $("#cfg-MODEL_NAME").value = cfg.MODEL_NAME.value;
+  if (cfg.MODEL_BASE_URL.value) $("#cfg-MODEL_BASE_URL").value = cfg.MODEL_BASE_URL.value;
+  const [mem, ev, rp] = await Promise.all([
+    get("/api/memories"), get("/api/events?limit=50"), get("/api/replay")]);
+  $("#memory-list").innerHTML = mem.memories.length ? mem.memories.map(m =>
+    '<div class="card' + (m.status === "superseded" ? " superseded" : "")
+    + '" style="margin-bottom:8px"><div class="preview">' + esc(m.preview || m.content) + "</div>"
+    + '<div class="kw">' + (m.keywords || []).map(k => '<span class="tag">' + esc(k) + "</span>").join("") + "</div>"
+    + '<div class="meta" style="margin-top:6px"><span class="tag">' + esc(m.layer) + "</span>"
+    + (m.key ? esc(m.key) + " · " : "") + "v" + m.version + " · "
+    + (m.status === "active" ? "有效" : "已失效")
+    + ' <button style="border:0;background:none;cursor:pointer;color:#999" '
+    + 'onclick="editMemory(' + m.id + ')">✎ 编辑</button>'
+    + ' <button style="border:0;background:none;cursor:pointer;color:#999" '
+    + 'onclick="deleteMemory(' + m.id + ')">🗑 删除</button>'
+    + "</div></div>"
+  ).join("") : '<div class="meta">暂无记忆</div>';
+  $("#events").innerHTML = ev.events.length ? ev.events.map(e =>
+    '<div class="event">#' + e.id + " <b>" + esc(e.type) + "</b> "
+    + esc(JSON.stringify(e.payload)) + "</div>").join("")
+    : '<div class="meta">暂无事件</div>';
+  const col = (title, s) => '<div class="card"><h3 style="margin-bottom:8px">' + title + "</h3>"
+    + '<div class="meta">决策：' + esc(s.decisions.join(" → ") || "无") + "</div>"
+    + '<div class="meta" style="margin:6px 0">当前有效事实 ' + s.active_count + " 条</div>"
+    + s.active.map(a => '<div class="line">· ' + esc(a.content) + "</div>").join("") + "</div>";
+  $("#replay").innerHTML =
+    '<p class="meta" style="margin-bottom:10px">把存档的 ' + rp.saves
+    + " 次保存决策重跑，对比开/关冲突裁决。</p>"
+    + '<div class="replay-cols">' + col("开冲突裁决", rp.with_adjudication)
+    + col("关冲突裁决", rp.without_adjudication) + "</div>";
+}
+
+async function renameArchive(e, id) {
+  e.stopPropagation();
+  const title = await askText("重命名存档", "新名字");
+  if (!title) return;
+  const r = await fetch("/api/archives/" + id, {method: "PATCH",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({title})});
+  if (id === currentArchive) $("#chat-title").textContent = title;
+  refresh();
+}
+async function deleteArchive(e, id) {
+  e.stopPropagation();
+  if (!await askConfirm("删除这个存档？", "对话会删掉，记忆卡片保留。")) return;
+  const r = await fetch("/api/archives/" + id, {method: "DELETE"});
+  if (!r.ok) { await tellUser("删除失败", "HTTP " + r.status + "，多半是服务没重启。"); return; }
+  if (id === currentArchive) {
+    currentArchive = null;
+    $("#chat-title").textContent = "选择或新建一个存档";
+    $("#messages-inner").innerHTML = '<div class="empty">存档已删除。</div>';
+  }
+  refresh();
+}
+let reviewQueue = [], reviewIdx = 0, answerShown = false;
+let currentGroup = null;
+async function loadReview(archiveId, title) {
+  currentGroup = {archiveId, title};
+  const q = archiveId === null ? "" : "?archive_id=" + archiveId;
+  const data = await get("/api/flashcards/due" + q);
+  reviewQueue = archiveId === null
+    ? data.cards.filter(c => !c.archive_id) : data.cards;
+  reviewIdx = 0;
+  $("#gen-status").innerHTML =
+    '<a href="#" onclick="showGroups();return false">← 全部对话</a>　'
+    + esc(title) + " · 今日待复习 " + reviewQueue.length + " 张";
+  renderReviewCard();
+}
+function renderReviewCard() {
+  const el = $("#review-area");
+  if (reviewIdx >= reviewQueue.length) {
+    el.innerHTML = '<div class="empty">今天的复习完成了 🎉<br>没有闪卡时，点上面「从文档生成闪卡」。</div>';
+    return;
+  }
+  const c = reviewQueue[reviewIdx];
+  answerShown = false;
+  el.innerHTML = '<div class="meta" style="margin-bottom:10px">' + (reviewIdx + 1) + " / "
+    + reviewQueue.length + " · " + esc(c.source) + (c.reps ? " · 已复习 " + c.reps + " 次" : " · 新卡") + "</div>"
+    + '<div class="flashcard" id="flashcard"><div style="text-align:right">'
+    + '<button class="act" style="border:0;background:none;cursor:pointer;color:#999" '
+    + 'title="删除这张闪卡" onclick="deleteCard(event,' + c.id + ')">🗑 删除</button></div>'
+    + '<div class="q">' + esc(c.question) + "</div>"
+    + '<div class="a" id="fc-answer" style="display:none">' + esc(c.answer) + "</div>"
+    + '<div class="meta" id="fc-hint" style="margin-top:16px">点击卡片看答案</div></div>'
+    + '<div class="rate-row" id="rate-row" style="display:none">'
+    + [[1, "忘了"], [2, "困难"], [3, "良好"], [4, "简单"]].map(([r, label]) =>
+        '<button onclick="rateCard(' + r + ')">' + label
+        + "<small>" + esc(c.intervals[r]) + "</small></button>").join("")
+    + "</div>";
+  $("#flashcard").onclick = () => {
+    if (answerShown) return;
+    answerShown = true;
+    $("#fc-answer").style.display = "block";
+    $("#fc-hint").style.display = "none";
+    $("#rate-row").style.display = "grid";
+  };
+}
+async function rateCard(rating) {
+  const c = reviewQueue[reviewIdx];
+  await fetch("/api/flashcards/" + c.id + "/review", {method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({rating})});
+  reviewIdx++;
+  renderReviewCard();
+  refresh();
+}
+$("#gen-cards").onclick = async () => {
+  const aid = $("#gen-archive").value;
+  $("#gen-status").textContent = "正在生成闪卡（调模型，稍等）…";
+  try {
+    const r = await fetch("/api/flashcards/generate", {method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(aid ? {archive_id: Number(aid)} : {})});
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || r.status);
+    $("#gen-status").textContent = "新生成 " + data.created + " 张"
+      + (data.skipped ? "，跳过重复 " + data.skipped + " 张" : "");
+  } catch (e) {
+    $("#gen-status").textContent = "生成失败：" + e.message;
+  }
+  showGroups();
+  refresh();
+};
+const _showPage = showPage;
+showPage = name => {
+  _showPage(name);
+  if (name === "review") showGroups();
+  if (name === "tasks") renderTasks();
+  if (name === "graph") renderGraph();
+};
+$("#cfg-save").onclick = async () => {
+  const values = {};
+  for (const key of ["MODEL_API_KEY", "MODEL_NAME", "MODEL_BASE_URL", "GITHUB_TOKEN"]) {
+    const v = $("#cfg-" + key).value.trim();
+    if (v) values[key] = v;
+  }
+  if (!Object.keys(values).length) {
+    $("#cfg-status").textContent = "没有要保存的修改";
+    return;
+  }
+  const r = await fetch("/api/settings", {method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({values})});
+  const data = await r.json();
+  $("#cfg-status").textContent = r.ok
+    ? "已保存：" + data.saved.join("、") + "，立即生效"
+    : "保存失败";
+  $("#cfg-MODEL_API_KEY").value = "";
+  $("#cfg-GITHUB_TOKEN").value = "";
+  renderSettings();
+};
+async function deleteCard(e, id) {
+  e.stopPropagation();
+  if (!await askConfirm("删除这张闪卡？")) return;
+  await fetch("/api/flashcards/" + id, {method: "DELETE"});
+  reviewQueue.splice(reviewIdx, 1);
+  renderReviewCard();
+  refresh();
+}
+async function showGroups() {
+  let data;
+  try {
+    data = await get("/api/flashcard-groups");
+  } catch (e) {
+    $("#review-area").innerHTML =
+      '<div class="empty">加载失败，多半是后端没重启：关掉 uvicorn 重新运行后再刷新。</div>';
+    return;
+  }
+  const arch = await get("/api/archives");
+  const sel = $("#gen-archive");
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">全部对话</option>' + arch.archives.map(a =>
+    '<option value="' + a.id + '">' + esc(a.title) + "</option>").join("");
+  sel.value = cur;
+  const total = data.groups.reduce((n, g) => n + g.total, 0);
+  const due = data.groups.reduce((n, g) => n + g.due, 0);
+  $("#gen-status").textContent = "按对话分组 · 共 " + total
+    + " 张 · 今日待复习 " + due + " 张";
+  $("#review-stats-row").innerHTML =
+    '<div class="stat-card"><div class="num">' + due + '</div><div class="lbl">今日待复习</div></div>'
+    + '<div class="stat-card"><div class="num">' + total + '</div><div class="lbl">闪卡总数</div></div>'
+    + '<div class="stat-card"><div class="num">' + data.groups.length + '</div><div class="lbl">对话闪卡库</div></div>';
+  $("#review-area").innerHTML = data.groups.length
+    ? '<div class="deck-grid">' + data.groups.map(g => {
+        const pct = g.total ? Math.round((g.total - g.due) / g.total * 100) : 100;
+        return '<div class="deck-card" onclick="openGroup('
+          + (g.archive_id === null ? "null" : g.archive_id)
+          + ', this.dataset.title)" data-title="' + esc(g.title) + '">'
+          + '<div class="name">💬 ' + esc(g.title) + "</div>"
+          + '<div class="due-num">' + g.due + '</div>'
+          + '<div class="due-lbl">今日待复习 · 共 ' + g.total + " 张</div>"
+          + '<div class="bar"><div style="width:' + pct + '%"></div></div>'
+          + "</div>";
+      }).join("") + "</div>"
+    : '<div class="empty">还没有对话，先去对话页存资料，再回来生成闪卡</div>';
+}
+async function openGroup(archiveId, title) {
+  currentGroup = {archiveId, title};
+  const q = archiveId === null ? "none" : archiveId;
+  const data = await get("/api/flashcards?archive_id=" + q);
+  $("#gen-status").innerHTML =
+    '<a href="#" onclick="showGroups();return false">← 全部对话</a>　'
+    + esc(title) + " · 共 " + data.cards.length + " 张";
+  $("#review-stats-row").innerHTML = "";
+  $("#review-area").innerHTML =
+    '<div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap">'
+    + '<button class="btn" onclick="loadReview(currentGroup.archiveId, currentGroup.title)">开始复习</button>'
+    + '<button class="btn ghost" onclick="addCardForm()">＋ 手动加卡</button>'
+    + '<label class="meta" style="align-self:center"><input type="checkbox" '
+    + 'onchange="toggleAllCards(this)"> 全选</label>'
+    + '<button class="btn ghost" onclick="batchDelete()">删除所选</button>'
+    + "</div>"
+    + '<div id="add-card-area"></div>'
+    + (data.cards.length ? data.cards.map(c =>
+        '<div class="card" style="margin-bottom:8px">'
+        + '<label style="float:left;margin-right:8px"><input type="checkbox" '
+        + 'class="lib-check" value="' + c.id + '"></label>'
+        + '<div class="preview"><b>' + esc(c.question) + "</b></div>"
+        + '<div class="preview meta">' + esc(c.answer) + "</div>"
+        + '<div class="meta" style="margin-top:6px">下次复习 '
+        + esc(c.due.slice(0, 10)) + " · 已复习 " + c.reps + " 次 · "
+        + esc(c.source || "")
+        + '<span style="float:right">'
+        + '<button style="border:0;background:none;cursor:pointer;color:#999" '
+        + 'data-q="' + esc(c.question) + '" data-a="' + esc(c.answer) + '" '
+        + 'onclick="editCard(' + c.id + ', this)">✎ 编辑</button> '
+        + '<button style="border:0;background:none;cursor:pointer;color:#999" '
+        + 'onclick="deleteGroupCard(' + c.id + ')">🗑 删除</button>'
+        + "</span></div></div>").join("")
+      : '<div class="empty">这个对话还没有闪卡，点「手动加卡」或回上层生成</div>');
+}
+function addCardForm() {
+  $("#add-card-area").innerHTML =
+    '<div class="card" style="margin-bottom:14px">'
+    + '<input id="new-q" placeholder="问题" style="width:100%;margin-bottom:8px;'
+    + 'padding:9px 12px;border:1px solid #e3e3e0;border-radius:9px">'
+    + '<textarea id="new-a" placeholder="答案" rows="3" style="width:100%;'
+    + 'padding:9px 12px;border:1px solid #e3e3e0;border-radius:9px"></textarea>'
+    + '<div style="margin-top:8px"><button class="btn" onclick="submitCard()">保存闪卡</button></div>'
+    + "</div>";
+  $("#new-q").focus();
+}
+async function submitCard() {
+  const question = $("#new-q").value.trim();
+  const answer = $("#new-a").value.trim();
+  if (!question || !answer) { await tellUser("还不能保存", "问题和答案都不能为空。"); return; }
+  await fetch("/api/flashcards", {method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({question, answer,
+      archive_id: currentGroup.archiveId})});
+  openGroup(currentGroup.archiveId, currentGroup.title);
+  refresh();
+}
+async function editCard(id, btn) {
+  const r = await showModal({title: "编辑闪卡", fields: [
+    {label: "问题", value: btn.dataset.q, multiline: true},
+    {label: "答案", value: btn.dataset.a, multiline: true}]});
+  if (!r) return;
+  const [question, answer] = r;
+  await fetch("/api/flashcards/" + id, {method: "PATCH",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({question, answer})});
+  openGroup(currentGroup.archiveId, currentGroup.title);
+}
+async function deleteGroupCard(id) {
+  if (!await askConfirm("删除这张闪卡？")) return;
+  await fetch("/api/flashcards/" + id, {method: "DELETE"});
+  openGroup(currentGroup.archiveId, currentGroup.title);
+  refresh();
+}
+function selectedCards() {
+  return [...document.querySelectorAll(".lib-check:checked")]
+    .map(el => Number(el.value));
+}
+function toggleAllCards(box) {
+  document.querySelectorAll(".lib-check")
+    .forEach(el => el.checked = box.checked);
+}
+async function batchDelete() {
+  const ids = selectedCards();
+  if (!ids.length) { await tellUser("先勾选闪卡"); return; }
+  if (!await askConfirm("删除选中的 " + ids.length + " 张闪卡？")) return;
+  await fetch("/api/flashcards/delete-batch", {method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({card_ids: ids})});
+  openGroup(currentGroup.archiveId, currentGroup.title);
+  refresh();
+}
+async function deleteDoc(e, filename) {
+  e.stopPropagation();
+  if (!await askConfirm("删除文档？", "《" + filename + "》的知识点和生成的闪卡会一起删。")) return;
+  await fetch("/api/documents/" + encodeURIComponent(filename),
+    {method: "DELETE"});
+  renderDocs();
+  refresh();
+}
+async function renameDoc(e, filename) {
+  e.stopPropagation();
+  const name = await askText("重命名文档", "新名字", filename);
+  if (!name || name === filename) return;
+  await fetch("/api/documents/" + encodeURIComponent(filename), {
+    method: "PATCH", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({name})});
+  renderDocs();
+  refresh();
+}
+function renderMd(text) {
+  let html = esc(text);
+  html = html.replace(/```(\w*)\n([\s\S]*?)```/g,
+    (m, lang, code) => '<pre><button class="code-copy" '
+      + 'onclick="copyCode(this)">复制</button><code>' + code + "</code></pre>");
+  html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  html = html.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  html = html.replace(/^#{1,3} (.+)$/gm, "<b>$1</b>");
+  html = html.replace(/^- (.+)$/gm, "• $1");
+  return html.replace(/\n/g, "<br>");
+}
+function copyCode(btn) {
+  navigator.clipboard.writeText(btn.nextElementSibling.textContent);
+  btn.style.color = "#111";
+  setTimeout(() => btn.style.color = "", 1200);
+}
+
+// ---- 拖拽 / 粘贴文件进输入框 ----
+document.querySelectorAll(".composer").forEach(box => {
+  ["dragenter", "dragover"].forEach(ev => box.addEventListener(ev, e => {
+    e.preventDefault();
+    box.classList.add("dragover");
+  }));
+  ["dragleave", "drop"].forEach(ev => box.addEventListener(ev, e => {
+    e.preventDefault();
+    box.classList.remove("dragover");
+  }));
+  box.addEventListener("drop", e => {
+    const files = [...e.dataTransfer.files];
+    if (files.length) uploadFiles(files);
+  });
+});
+document.addEventListener("paste", e => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (files.length) { e.preventDefault(); uploadFiles(files); }
+});
+
+// ---- Esc 中断生成 ----
+let abortCtl = null;
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && abortCtl) abortCtl.abort();
+});
+
+// ---- 输入历史 ↑↓ ----
+const inputHistory = [];
+let histIdx = -1;
+function bindHistory(input) {
+  input.addEventListener("keydown", e => {
+    if (e.key === "ArrowUp" && !input.value.includes("\n")) {
+      if (histIdx < inputHistory.length - 1) {
+        histIdx++;
+        input.value = inputHistory[inputHistory.length - 1 - histIdx];
+        e.preventDefault();
+      }
+    } else if (e.key === "ArrowDown" && histIdx >= 0) {
+      histIdx--;
+      input.value = histIdx < 0 ? ""
+        : inputHistory[inputHistory.length - 1 - histIdx];
+      e.preventDefault();
+    }
+  });
+}
+bindHistory($("#chat-input"));
+bindHistory($("#quick-input"));
+
+// ---- 斜杠命令 + @引用文档 ----
+const SLASH_COMMANDS = [
+  {cmd: "/help", desc: "查看所有命令", run: () => addMsg("assistant",
+    "可用命令：\n/new 新建存档\n/clear 清空当前对话显示\n/docs 打开文档库"
+    + "\n/review 打开复习\n/tasks 打开事务\n/settings 打开设置"
+    + "\n/memory 查看记忆数量\n@文件名 引用一篇文档提问")},
+  {cmd: "/new", desc: "新建存档", run: () => $("#new-archive").click()},
+  {cmd: "/clear", desc: "清空对话显示", run: () =>
+    $("#messages-inner").innerHTML = ""},
+  {cmd: "/docs", desc: "打开文档库", run: () => showPage("docs")},
+  {cmd: "/review", desc: "打开复习", run: () => showPage("review")},
+  {cmd: "/tasks", desc: "打开事务", run: () => showPage("tasks")},
+  {cmd: "/settings", desc: "打开设置", run: () => showPage("settings")},
+  {cmd: "/memory", desc: "记忆概况", run: async () => {
+    const o = await get("/api/overview");
+    addMsg("assistant", "有效记忆 " + o.memory_count + " 条，文档 "
+      + o.document_count + " 篇，存档 " + o.archive_count + " 个，闪卡 "
+      + o.flashcards.total + " 张（今日待复习 " + o.flashcards.due + " 张）。");
+  }},
+];
+function setupCmdMenu(input) {
+  const box = input.closest(".composer");
+  const menu = document.createElement("div");
+  menu.className = "cmd-menu";
+  menu.style.display = "none";
+  box.appendChild(menu);
+  let items = [], sel = 0;
+  function close() { menu.style.display = "none"; items = []; }
+  async function update() {
+    const v = input.value;
+    if (v.startsWith("/") && !v.includes(" ")) {
+      items = SLASH_COMMANDS.filter(c => c.cmd.startsWith(v));
+      menu.innerHTML = items.map((c, i) =>
+        '<div class="cmd-item' + (i === sel ? " sel" : "") + '" data-i="' + i
+        + '"><b>' + c.cmd + '</b><span class="d">' + c.desc + "</span></div>"
+      ).join("");
+    } else if (/(^|\s)@[^\s]*$/.test(v)) {
+      const q = v.match(/@([^\s]*)$/)[1];
+      const docs = (await get("/api/documents")).documents
+        .filter(d => d.filename.includes(q)).slice(0, 8);
+      items = docs.map(d => ({cmd: "@" + d.filename, desc: d.active_chunks + " 个知识点", doc: d.filename}));
+      menu.innerHTML = items.map((c, i) =>
+        '<div class="cmd-item' + (i === sel ? " sel" : "") + '" data-i="' + i
+        + '"><b>' + esc(c.cmd) + '</b><span class="d">' + c.desc + "</span></div>"
+      ).join("");
+    } else { close(); return; }
+    menu.style.display = items.length ? "block" : "none";
+    menu.querySelectorAll(".cmd-item").forEach(el =>
+      el.onclick = () => pick(Number(el.dataset.i)));
+  }
+  function pick(i) {
+    const item = items[i];
+    if (!item) return;
+    close();
+    if (item.doc) {
+      input.value = input.value.replace(/@[^\s]*$/, "@" + item.doc + " ");
+      input.focus();
+    } else {
+      input.value = "";
+      showPage("chat");
+      item.run();
+    }
+  }
+  input.addEventListener("input", () => { sel = 0; update(); });
+  input.addEventListener("keydown", e => {
+    if (!items.length) return;
+    if (e.key === "ArrowDown") { sel = Math.min(sel + 1, items.length - 1); update(); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { sel = Math.max(sel - 1, 0); update(); e.preventDefault(); }
+    else if ((e.key === "Enter" || e.key === "Tab") && menu.style.display !== "none") {
+      pick(sel); e.preventDefault(); e.stopPropagation();
+    } else if (e.key === "Escape") close();
+  }, true);
+}
+setupCmdMenu($("#chat-input"));
+setupCmdMenu($("#quick-input"));
+async function renderTasks() {
+  let data;
+  try { data = await get("/api/tasks"); }
+  catch (e) {
+    $("#task-list").innerHTML =
+      '<div class="empty">加载失败，多半是后端没重启：关掉 uvicorn 重新运行后再刷新。</div>';
+    return;
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  $("#task-list").innerHTML = data.tasks.length ? data.tasks.map(t =>
+    '<div class="card" style="margin-bottom:8px;display:flex;gap:12px;align-items:center">'
+    + '<input type="checkbox" ' + (t.done ? "checked" : "")
+    + ' onchange="toggleTask(' + t.id + ')" style="width:17px;height:17px">'
+    + '<div style="flex:1;' + (t.done ? "text-decoration:line-through;color:#aaa" : "")
+    + '">' + esc(t.title) + "</div>"
+    + (t.due ? '<span class="tag" style="' + (!t.done && t.due < today
+        ? "background:#fdecec;color:#c0392b" : "") + '">'
+        + (t.due < today && !t.done ? "已过期 " : "") + esc(t.due) + "</span>" : "")
+    + '<button style="border:0;background:none;cursor:pointer;color:#aaa" '
+    + 'onclick="deleteTask(' + t.id + ')">🗑</button></div>'
+  ).join("") : '<div class="empty">还没有待办。对话里说"帮我记个事"也会加到这里。</div>';
+}
+async function toggleTask(id) {
+  await fetch("/api/tasks/" + id + "/toggle", {method: "POST"});
+  renderTasks();
+  refresh();
+}
+async function deleteTask(id) {
+  await fetch("/api/tasks/" + id, {method: "DELETE"});
+  renderTasks();
+  refresh();
+}
+$("#task-add").onclick = async () => {
+  const title = $("#task-input").value.trim();
+  if (!title) return;
+  await fetch("/api/tasks", {method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({title, due: $("#task-due").value || null})});
+  $("#task-input").value = "";
+  renderTasks();
+  refresh();
+};
+$("#task-input").onkeydown = e => {
+  if (e.key === "Enter") $("#task-add").click();
+};
+async function renderGraph() {
+  let data;
+  try { data = await get("/api/graph"); }
+  catch (e) {
+    $("#graph-area").innerHTML =
+      '<div class="empty">加载失败，多半是后端没重启：关掉 uvicorn 重新运行后再刷新。</div>';
+    return;
+  }
+  const el = $("#graph-area");
+  if (!data.nodes.length) {
+    el.innerHTML = '<div class="empty">还没有记忆节点</div>';
+    return;
+  }
+  const W = 940, H = 560, cx = W / 2, cy = H / 2;
+  const pos = {};
+  data.nodes.forEach((n, i) => {
+    const angle = i / data.nodes.length * Math.PI * 2;
+    const r = Math.min(cx, cy) - 100;
+    pos[n.id] = {x: cx + r * Math.cos(angle), y: cy + r * Math.sin(angle)};
+  });
+  const byId = {};
+  data.nodes.forEach(n => byId[n.id] = n);
+  el.innerHTML = '<svg id="graph-svg" viewBox="0 0 ' + W + " " + H
+    + '" style="width:100%;cursor:grab;touch-action:none">'
+    + '<g id="graph-view"></g></svg>'
+    + '<div id="graph-detail" style="padding:14px 18px;border-top:1px solid #eee;'
+    + 'font-size:14px;line-height:1.7;color:#555">点击节点看详情，拖动节点移动，滚轮缩放，拖空白平移。</div>';
+  const svg = $("#graph-svg"), view = $("#graph-view");
+  let scale = 1, panX = 0, panY = 0, selected = null;
+  function draw() {
+    view.setAttribute("transform",
+      "translate(" + panX + "," + panY + ") scale(" + scale + ")");
+    const lines = data.edges.map(e => {
+      const a = pos[e.source], b = pos[e.target];
+      const hot = selected && (e.source === selected || e.target === selected);
+      return '<line x1="' + a.x + '" y1="' + a.y + '" x2="' + b.x
+        + '" y2="' + b.y + '" stroke="' + (hot ? "#111" : "#ddd")
+        + '" stroke-width="' + (hot ? 2 : 1) + '"><title>'
+        + esc(e.label) + "</title></line>";
+    }).join("");
+    const circles = data.nodes.map(n => {
+      const p = pos[n.id];
+      const hot = n.id === selected;
+      return '<g class="gnode" data-id="' + n.id + '" style="cursor:pointer">'
+        + '<circle cx="' + p.x + '" cy="' + p.y + '" r="'
+        + (hot ? 10 : 7) + '" fill="' + (hot ? "#c0392b" : "#111") + '"/>'
+        + '<text x="' + p.x + '" y="' + (p.y - 14)
+        + '" text-anchor="middle" font-size="11" fill="#555">'
+        + esc(n.label.slice(0, 12)) + "</text></g>";
+    }).join("");
+    view.innerHTML = lines + circles;
+    view.querySelectorAll(".gnode").forEach(g => {
+      g.addEventListener("pointerdown", ev => {
+        if (ev.button === 0) startDrag(ev, Number(g.dataset.id));
+      });
+      g.addEventListener("contextmenu", ev => {
+        ev.preventDefault();
+        nodeMenu(ev, Number(g.dataset.id));
+      });
+    });
+  }
+  function nodeMenu(ev, id) {
+    document.querySelectorAll(".node-menu").forEach(m => m.remove());
+    const n = byId[id];
+    const menu = document.createElement("div");
+    menu.className = "node-menu";
+    menu.style.cssText = "position:fixed;z-index:99;background:#fff;"
+      + "border:1px solid #e3e3e0;border-radius:11px;padding:6px;"
+      + "box-shadow:0 8px 28px rgba(0,0,0,.14);font-size:14px;min-width:150px";
+    menu.style.left = ev.clientX + "px";
+    menu.style.top = ev.clientY + "px";
+    menu.innerHTML =
+      '<div style="padding:6px 10px;color:#999;font-size:12px">'
+      + esc(n.label.slice(0, 18)) + "</div>"
+      + '<button style="display:block;width:100%;text-align:left;border:0;'
+      + 'background:none;padding:8px 10px;border-radius:7px;cursor:pointer">✎ 编辑记忆</button>'
+      + '<button style="display:block;width:100%;text-align:left;border:0;'
+      + 'background:none;padding:8px 10px;border-radius:7px;cursor:pointer;'
+      + 'color:#c0392b">🗑 删除记忆</button>';
+    document.body.appendChild(menu);
+    const [editBtn, delBtn] = menu.querySelectorAll("button");
+    editBtn.onclick = async () => {
+      menu.remove();
+      const content = await askText("编辑记忆", "记忆内容", n.content || n.label, true);
+      if (!content) return;
+      await fetch("/api/memories/" + id, {method: "PATCH",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({name: content})});
+      renderGraph();
+      refresh();
+    };
+    delBtn.onclick = async () => {
+      menu.remove();
+      if (!await askConfirm("删除这条记忆？", (n.content || n.label).slice(0, 120))) return;
+      await fetch("/api/memories/" + id, {method: "DELETE"});
+      renderGraph();
+      refresh();
+    };
+    setTimeout(() => document.addEventListener("click",
+      () => menu.remove(), {once: true}), 0);
+  }
+  function selectNode(id) {
+    selected = id;
+    const n = byId[id];
+    const rel = data.edges
+      .filter(e => e.source === id || e.target === id)
+      .map(e => {
+        const other = byId[e.source === id ? e.target : e.source];
+        return "· " + esc(other.label.slice(0, 20)) + "（" + esc(e.label) + "）";
+      });
+    $("#graph-detail").innerHTML =
+      "<b>" + esc(n.content || n.label) + "</b>"
+      + '<div class="meta" style="margin:6px 0">' + esc(n.layer)
+      + (n.key ? " · " + esc(n.key) : "") + "</div>"
+      + (rel.length ? '<div class="meta">关联 ' + rel.length + " 条：<br>"
+          + rel.join("<br>") + "</div>" : "");
+    draw();
+  }
+  function toSvg(ev) {
+    const rect = svg.getBoundingClientRect();
+    return {x: (ev.clientX - rect.left) / rect.width * W,
+            y: (ev.clientY - rect.top) / rect.height * H};
+  }
+  let drag = null;
+  function startDrag(ev, id) {
+    ev.stopPropagation();
+    const p = toSvg(ev);
+    drag = {id, dx: pos[id].x - (p.x - panX) / scale,
+            dy: pos[id].y - (p.y - panY) / scale, moved: false};
+    svg.setPointerCapture(ev.pointerId);
+  }
+  svg.addEventListener("pointerdown", ev => {
+    const p = toSvg(ev);
+    drag = {pan: true, sx: p.x - panX, sy: p.y - panY};
+    svg.setPointerCapture(ev.pointerId);
+  });
+  svg.addEventListener("pointermove", ev => {
+    if (!drag) return;
+    const p = toSvg(ev);
+    if (drag.pan) { panX = p.x - drag.sx; panY = p.y - drag.sy; }
+    else {
+      const nx = (p.x - panX) / scale + drag.dx;
+      const ny = (p.y - panY) / scale + drag.dy;
+      if (Math.abs(nx - pos[drag.id].x) + Math.abs(ny - pos[drag.id].y) > 3) {
+        drag.moved = true;
+      }
+      pos[drag.id].x = nx;
+      pos[drag.id].y = ny;
+    }
+    draw();
+  });
+  svg.addEventListener("pointerup", () => {
+    if (drag && !drag.pan && !drag.moved) selectNode(drag.id);
+    drag = null;
+  });
+  svg.addEventListener("wheel", ev => {
+    ev.preventDefault();
+    scale = Math.min(3, Math.max(0.4, scale * (ev.deltaY < 0 ? 1.1 : 0.9)));
+    draw();
+  }, {passive: false});
+  draw();
+}
+async function editMemory(id) {
+  const content = await askText("编辑记忆", "记忆内容", "", true);
+  if (!content) return;
+  await fetch("/api/memories/" + id, {method: "PATCH",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({name: content})});
+  renderSettings();
+  refresh();
+}
+async function deleteMemory(id) {
+  if (!await askConfirm("删除这条记忆？")) return;
+  await fetch("/api/memories/" + id, {method: "DELETE"});
+  renderSettings();
+  refresh();
+}
+async function exportData() {
+  const data = await get("/api/export");
+  const blob = new Blob([JSON.stringify(data, null, 2)],
+    {type: "application/json"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "memory-agent-export.json";
+  a.click();
+}
+async function importData(input) {
+  const file = input.files[0];
+  if (!file) return;
+  const data = JSON.parse(await file.text());
+  const r = await fetch("/api/import-data", {method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(data)});
+  $("#data-status").textContent = r.ok ? "导入完成" : "导入失败";
+  refresh();
+}
+async function genCardsForDoc(filename) {
+  const r = await fetch("/api/flashcards/generate", {method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({filename})});
+  const data = await r.json();
+  await tellUser(r.ok ? "生成完成" : "生成失败",
+    r.ok ? "新生成 " + data.created + " 张，跳过重复 " + data.skipped + " 张。"
+         : String(data.detail || r.status));
+  refresh();
+}
+// 到点提醒：每 20 秒查待办，时刻到了弹通知+横幅
+const notifiedTasks = new Set(
+  JSON.parse(localStorage.getItem("notifiedTasks") || "[]"));
+function taskMoment(t) {
+  if (!t.due) return null;
+  const m = String(t.due).match(/(\d{4}-\d{2}-\d{2})[ T]?(\d{2}:\d{2})?/);
+  if (!m) return null;
+  let time = m[2];
+  if (!time) {
+    const tm = t.title.match(/(\d{1,2})[:：](\d{2})/);
+    if (!tm) return null;
+    time = tm[1].padStart(2, "0") + ":" + tm[2];
+  }
+  return new Date(m[1] + "T" + time + ":00");
+}
+function showReminder(t) {
+  const banner = document.createElement("div");
+  banner.style.cssText = "position:fixed;top:18px;left:50%;transform:translateX(-50%);"
+    + "background:#111;color:#fff;padding:14px 22px;border-radius:14px;z-index:99;"
+    + "box-shadow:0 8px 30px rgba(0,0,0,.25);font-size:15px;cursor:pointer";
+  banner.textContent = "⏰ 提醒：" + t.title;
+  banner.onclick = () => { banner.remove(); showPage("tasks"); };
+  document.body.appendChild(banner);
+  setTimeout(() => banner.remove(), 60000);
+  if (window.Notification && Notification.permission === "granted") {
+    new Notification("待办提醒", {body: t.title});
+  }
+}
+function reminderPrefs() {
+  try { return Object.assign({ring:true, tone:"ding", volume:0.6, ahead:0, repeat:2},
+    JSON.parse(localStorage.getItem("reminderPrefs") || "{}")); }
+  catch (e) { return {ring:true, tone:"ding", volume:0.6, ahead:0, repeat:2}; }
+}
+function playTone() {
+  const p = reminderPrefs();
+  if (!p.ring) return;
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const notes = {ding:[880, 1318], alarm:[1046,1046,1046,1046], soft:[523, 659]}[p.tone] || [880,1318];
+    for (let r = 0; r < p.repeat; r++) {
+      notes.forEach((f, i) => {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = p.tone === "alarm" ? "square" : "sine";
+        o.frequency.value = f;
+        const t = ctx.currentTime + r * (notes.length * 0.28 + 0.3) + i * 0.28;
+        g.gain.setValueAtTime(p.volume * 0.5, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+        o.connect(g).connect(ctx.destination);
+        o.start(t); o.stop(t + 0.26);
+      });
+    }
+  } catch (e) {}
+}
+async function reminderSettings() {
+  const p = reminderPrefs();
+  const r = await showModal({title: "提醒设置", confirmText: "保存", fields: [
+    {name:"ring", label:"到点响铃", value:p.ring ? "1" : "0", type:"select",
+     options:[["1","响铃"],["0","静音，只弹横幅"]]},
+    {name:"tone", label:"铃声", value:p.tone, type:"select",
+     options:[["ding","叮咚"],["alarm","闹钟"],["soft","轻柔"]]},
+    {name:"volume", label:"音量（0-100）", value:String(Math.round(p.volume*100))},
+    {name:"ahead", label:"提前提醒（分钟，0=准时）", value:String(p.ahead)},
+    {name:"repeat", label:"铃声重复次数", value:String(p.repeat)},
+  ]});
+  if (!r) return;
+  const next = {ring:r.ring === "1", tone:r.tone,
+    volume:Math.min(1, Math.max(0, (parseInt(r.volume)||60)/100)),
+    ahead:Math.max(0, parseInt(r.ahead)||0),
+    repeat:Math.min(5, Math.max(1, parseInt(r.repeat)||2))};
+  localStorage.setItem("reminderPrefs", JSON.stringify(next));
+  playTone();
+  tellUser("提醒设置", "已保存，刚才响的就是这个铃声。");
+}
+async function checkReminders() {
+  try {
+    const data = await get("/api/tasks");
+    const notified = JSON.parse(localStorage.getItem("notifiedTasks") || "{}");
+    const snoozed = JSON.parse(localStorage.getItem("snoozedTasks") || "{}");
+    const now = Date.now();
+    const aheadMs = reminderPrefs().ahead * 60000;
+    for (const t of data.tasks) {
+      if (t.done) continue;
+      let when = null;
+      if (t.due && t.due.includes(":")) when = new Date(t.due.replace(" ", "T")).getTime();
+      else if (t.due) {
+        const m = t.title.match(/(\d{1,2})[:：](\d{2})/);
+        if (m) when = new Date(t.due + "T" + m[1].padStart(2,"0") + ":" + m[2]).getTime();
+      }
+      if (!when) continue;
+      const key = t.id + "@" + when;
+      if (notified[key]) continue;
+      if (snoozed[key] && now < snoozed[key]) continue;
+      if (when - aheadMs <= now && now - when < 12*3600*1000) {
+        notified[key] = 1;
+        localStorage.setItem("notifiedTasks", JSON.stringify(notified));
+        playTone();
+        const bar = document.createElement("div");
+        bar.className = "remindbar";
+        bar.innerHTML = "⏰ 提醒：" + esc(t.title) +
+          ' <button class="remindbtn" id="rb-ok">知道了</button>' +
+          ' <button class="remindbtn" id="rb-snooze">稍后 5 分钟</button>';
+        document.body.appendChild(bar);
+        bar.querySelector("#rb-ok").onclick = () => bar.remove();
+        bar.querySelector("#rb-snooze").onclick = () => {
+          const sn = JSON.parse(localStorage.getItem("snoozedTasks") || "{}");
+          sn[key] = Date.now() + 5*60000;
+          delete notified[key];
+          localStorage.setItem("snoozedTasks", JSON.stringify(sn));
+          localStorage.setItem("notifiedTasks", JSON.stringify(notified));
+          bar.remove();
+        };
+        setTimeout(() => bar.remove(), 120000);
+        if (window.Notification && Notification.permission === "granted")
+          new Notification("提醒", {body: t.title});
+      }
+    }
+  } catch (e) {}
+}
+if (window.Notification && Notification.permission === "default") {
+  document.addEventListener("click", () => Notification.requestPermission(),
+    {once: true});
+}
+setInterval(checkReminders, 20000);
+checkReminders();
+refresh();
+</script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+"""混合检索：关键词命中 + 字符 n-gram TF-IDF 余弦（手写，零依赖）。
+
+语义相近但词不完全重合时也能召回；与关键词分融合排序。
+"""
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+
+
+def _ngrams(text: str) -> Counter:
+    text = re.sub(r"\s+", "", text.lower())
+    grams = Counter()
+    for n in (2, 3):
+        for i in range(len(text) - n + 1):
+            grams[text[i:i + n]] += 1
+    for word in re.findall(r"[a-z0-9]+", text):
+        grams[word] += 2
+    return grams
+
+
+def hybrid_rank(query: str, items: list, limit: int = 8) -> list:
+    """items 需有 .content。返回按融合分排序的 items。"""
+    if not items:
+        return []
+    docs = [_ngrams(m.content) for m in items]
+    df = Counter()
+    for d in docs:
+        df.update(d.keys())
+    n = len(docs)
+
+    def vec(counter: Counter) -> dict:
+        return {g: c * (math.log((n + 1) / (df.get(g, 0) + 1)) + 1)
+                for g, c in counter.items()}
+
+    qv = vec(_ngrams(query))
+    qnorm = math.sqrt(sum(v * v for v in qv.values())) or 1.0
+    tokens = [t for t in re.split(r"[\s，。？！、]+", query) if t]
+    scored = []
+    for item, doc in zip(items, docs):
+        dv = vec(doc)
+        dnorm = math.sqrt(sum(v * v for v in dv.values())) or 1.0
+        cosine = sum(qv[g] * dv.get(g, 0) for g in qv) / (qnorm * dnorm)
+        kw = sum(1 for t in tokens if t in item.content)
+        score = cosine + 0.3 * kw
+        if score > 0.12:
+            scored.append((score, item.id, item))
+    scored.sort(key=lambda x: (-x[0], -x[1]))
+    return [item for _, _, item in scored[:limit]]

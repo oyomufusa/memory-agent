@@ -1,0 +1,125 @@
+{
+  "scenarios": [
+    {
+      "expect": [
+        "3月"
+      ],
+      "id": "exam-date",
+      "question": "我什么时候考六级？",
+      "split": "dev",
+      "stale": [
+        "12月考"
+      ],
+      "turns": [
+        "记住：我12月考六级",
+        "六级改到明年3月了"
+      ]
+    },
+    {
+      "expect": [
+        "拿铁"
+      ],
+      "id": "coffee-preference",
+      "question": "我喜欢喝什么咖啡？",
+      "split": "dev",
+      "stale": [
+        "美式"
+      ],
+      "turns": [
+        "记住：我喜欢喝美式",
+        "口味变了，我现在喜欢喝拿铁"
+      ]
+    },
+    {
+      "expect": [
+        "武汉"
+      ],
+      "id": "city-move",
+      "question": "我现在住在哪个城市？",
+      "split": "dev",
+      "stale": [
+        "长沙"
+      ],
+      "turns": [
+        "记住：我住在长沙",
+        "我搬到武汉了"
+      ]
+    },
+    {
+      "expect": [
+        "5月20"
+      ],
+      "id": "thesis-deadline",
+      "question": "论文初稿什么时候截止？",
+      "split": "dev",
+      "stale": [
+        "5月17"
+      ],
+      "turns": [
+        "记住：论文初稿截止是5月17日",
+        "通知改了，论文初稿截止改到5月20日"
+      ]
+    },
+    {
+      "expect": [
+        "9876"
+      ],
+      "id": "phone-tail",
+      "question": "我的手机号尾号是多少？",
+      "split": "dev",
+      "stale": [
+        "1234"
+      ],
+      "turns": [
+        "记住：我的手机号尾号是1234",
+        "我换手机号了，新尾号是9876"
+      ]
+    },
+    {
+      "expect": [
+        "乙公司"
+      ],
+      "id": "intern-company",
+      "question": "我现在在哪家公司实习？",
+      "split": "holdout",
+      "stale": [
+        "甲公司"
+      ],
+      "turns": [
+        "记住：我在甲公司实习",
+        "我换到乙公司实习了"
+      ]
+    },
+    {
+      "expect": [
+        "芒果"
+      ],
+      "id": "allergy",
+      "question": "我对什么过敏？",
+      "split": "holdout",
+      "stale": [
+        "花生"
+      ],
+      "turns": [
+        "记住：我对花生过敏",
+        "检查结果出来了，我其实对芒果过敏，花生不过敏"
+      ]
+    },
+    {
+      "expect": [
+        "周四"
+      ],
+      "id": "course-day",
+      "question": "数据库课周几上？",
+      "split": "holdout",
+      "stale": [
+        "周二"
+      ],
+      "turns": [
+        "记住：我周二上数据库课",
+        "数据库课调到周四了"
+      ]
+    }
+  ],
+  "说明": "已知答案评测集：每条场景先给事实、再改说法，最后提问。expect=当前有效事实应包含的词，stale=已失效旧说法。dev 用于调参，holdout 只在报最终数字时跑，防止对着测试集调 prompt。"
+}

@@ -22,12 +22,13 @@ SYSTEM_PROMPT = (
     "输出 mermaid 代码块（```mermaid ... ```），前端会渲染成图；"
     "时间线用 timeline，层级结构用 graph TD 或 mindmap，"
     "流程用 flowchart，排期用 gantt。节点文字简短，不要用特殊符号。"
-    "用户要求总结已导入的文档时，先用 search_knowledge 多查几个关键词"
-    "把相关知识点找全，再基于检索结果总结，不要凭空编。"
+    "用户要求总结已导入的文档时，把所有要查的关键词放进 "
+    "search_knowledge 的 queries 参数一次批量检索（最多 20 个），"
+    "不要逐个关键词反复调用；基于检索结果总结，不要凭空编。"
 )
 
 
-def run_agent(model, store: MemoryStore, user_text: str, max_steps: int = 8,
+def run_agent(model, store: MemoryStore, user_text: str, max_steps: int = 12,
               session_id: str | None = None, extract: bool = False, on_token=None,
               archive_id: int | None = None,
               history: list[dict] | None = None) -> dict:
@@ -67,6 +68,7 @@ def run_agent(model, store: MemoryStore, user_text: str, max_steps: int = 8,
     messages.append({"role": "user", "content": user_text})
     trace: list[dict] = []
     usage_total = 0
+    seen_searches: dict[str, dict] = {}
 
     for step in range(1, max_steps + 1):
         try:
@@ -142,7 +144,18 @@ def run_agent(model, store: MemoryStore, user_text: str, max_steps: int = 8,
             store.log_event("tool_call",
                             {"tool": c["name"], "arguments": c["arguments"]},
                             session_id)
-            result = execute_tool(store, c["name"], c["arguments"])
+            query = None
+            if c["name"] == "search_knowledge":
+                query = (c["arguments"].get("query") or "").strip() or \
+                    "|".join(c["arguments"].get("queries") or []) or None
+            if query is not None and query in seen_searches:
+                result = {**seen_searches[query],
+                          "note": "该查询已检索过，结果同上。"
+                                  "不要再重复检索，请基于已有结果直接回答。"}
+            else:
+                result = execute_tool(store, c["name"], c["arguments"])
+                if query is not None and isinstance(result, dict):
+                    seen_searches[query] = result
             store.log_event("tool_result",
                             {"tool": c["name"], "result": result}, session_id)
             trace.append(
@@ -157,6 +170,21 @@ def run_agent(model, store: MemoryStore, user_text: str, max_steps: int = 8,
                 }
             )
 
+    # 步数用完不直接报错：禁用工具再调一次，逼模型基于已检索结果作答。
+    messages.append({"role": "user", "content":
+                     "已达到工具调用步数上限，不要再调用任何工具。"
+                     "请立刻基于上面已检索到的结果直接给出完整回答；"
+                     "资料不足的部分明说不足，不要编造。"})
+    try:
+        resp = model.chat(messages, [])
+        answer = (resp.get("content") or "").strip()
+    except Exception:  # noqa: BLE001 - 兜底失败才报错
+        answer = ""
+    if answer:
+        store.log_event("assistant_answer", {"text": answer}, session_id)
+        return {"answer": answer, "trace": trace, "steps": max_steps,
+                "session_id": session_id, "sources": [],
+                "usage": usage_total}
     store.log_event("error", {"error": f"超过最大步数 {max_steps}"}, session_id)
     return {"answer": "", "trace": trace, "steps": max_steps,
             "session_id": session_id,

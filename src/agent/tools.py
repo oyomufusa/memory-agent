@@ -32,13 +32,17 @@ TOOL_SCHEMAS = [
         "type": "function",
         "function": {
             "name": "search_knowledge",
-            "description": "按关键词检索已保存的记忆，回答涉及用户历史信息的问题前先查。",
+            "description": "按关键词检索已保存的记忆，回答涉及用户历史信息的问题前先查。"
+                           "需要查多个主题/多篇文献时，把所有关键词放进 queries "
+                           "一次批量检索，不要逐个调用。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "检索关键词"},
+                    "query": {"type": "string", "description": "单个检索关键词"},
+                    "queries": {"type": "array", "items": {"type": "string"},
+                                "description": "批量检索关键词列表（最多 20 个），"
+                                               "与 query 二选一"},
                 },
-                "required": ["query"],
             },
         },
     },
@@ -171,7 +175,17 @@ def execute_tool(store: MemoryStore, name: str, args: dict) -> dict:
                     "superseded_id": decision["superseded_id"],
                     "canonicalized_from": decision.get("canonicalized_from")}
         if name == "search_knowledge":
-            items = store.search(args.get("query", ""), limit=6)
+            queries = [q for q in (args.get("queries") or [])
+                       if isinstance(q, str) and q.strip()][:20]
+            if queries:
+                seen_ids, items = set(), []
+                for q in queries:
+                    for i in store.search(q, limit=6):
+                        if i.id not in seen_ids:
+                            seen_ids.add(i.id)
+                            items.append(i)
+            else:
+                items = store.search(args.get("query", ""), limit=6)
             # 结果带 key/version：模型改说法时直接复用原 key，
             # 不用猜（实测猜错过 preference.coffee，白查一轮）。
             mask = getattr(store, "mask_timestamps", False)

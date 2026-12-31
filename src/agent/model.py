@@ -13,6 +13,9 @@ import time
 import urllib.error
 import urllib.request
 
+# 国内模型接口直连，绕开系统代理（Clash 等会把请求绕境外导致断连）
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 
 class ModelError(RuntimeError):
     """模型接口调用失败（网络/HTTP），消息可直接给用户看。"""
@@ -25,7 +28,8 @@ class FakeModel:
         self.script = list(script)
         self.calls: list[list[dict]] = []
 
-    def chat(self, messages: list[dict], tools: list[dict]) -> dict:
+    def chat(self, messages: list[dict],
+             tools: list[dict] | None = None) -> dict:
         self.calls.append(messages)
         if self.script:
             return self.script.pop(0)
@@ -52,7 +56,7 @@ _RETRYABLE = (
 class OpenAICompatibleModel:
     def __init__(self, api_key: str, model: str,
                  base_url: str = "https://api.deepseek.com",
-                 timeout: float = 60, max_attempts: int = 3):
+                 timeout: float = 60, max_attempts: int = 5):
         if not api_key:
             raise ValueError("缺少 API key：复制 .env.example 为 .env 并填入")
         self.api_key = api_key
@@ -61,10 +65,12 @@ class OpenAICompatibleModel:
         self.timeout = timeout
         self.max_attempts = max(1, max_attempts)
 
-    def chat(self, messages: list[dict], tools: list[dict]) -> dict:
-        body = json.dumps(
-            {"model": self.model, "messages": messages, "tools": tools}
-        ).encode("utf-8")
+    def chat(self, messages: list[dict],
+             tools: list[dict] | None = None) -> dict:
+        payload = {"model": self.model, "messages": messages}
+        if tools:
+            payload["tools"] = tools
+        body = json.dumps(payload).encode("utf-8")
         last_err: Exception | None = None
         for attempt in range(1, self.max_attempts + 1):
             req = urllib.request.Request(
@@ -77,7 +83,7 @@ class OpenAICompatibleModel:
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with _OPENER.open(req, timeout=self.timeout) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 break
             except urllib.error.HTTPError as e:
@@ -91,7 +97,7 @@ class OpenAICompatibleModel:
             except _RETRYABLE as e:
                 last_err = e
             if attempt < self.max_attempts:
-                time.sleep(2 ** (attempt - 1))  # 1s、2s 退避
+                time.sleep(min(2 * 2 ** (attempt - 1), 16))  # 2/4/8/16s 退避
         else:
             raise ModelError(
                 f"模型接口连接失败（已重试 {self.max_attempts} 次）：{last_err}。"
@@ -108,4 +114,82 @@ class OpenAICompatibleModel:
             calls.append(
                 {"id": tc["id"], "name": tc["function"]["name"], "arguments": args}
             )
-        return {"content": msg.get("content"), "tool_calls": calls}
+        return {"content": msg.get("content"), "tool_calls": calls,
+                "usage": data.get("usage")}
+
+    def chat_stream(self, messages: list[dict], tools: list[dict],
+                    on_token=None) -> dict:
+        """流式版 chat：逐 token 回调 on_token，返回结构同 chat，附 usage。"""
+        body = json.dumps({
+            "model": self.model, "messages": messages, "tools": tools,
+            "stream": True, "stream_options": {"include_usage": True},
+        }).encode("utf-8")
+        last_err: Exception | None = None
+        for attempt in range(1, self.max_attempts + 1):
+            req = urllib.request.Request(
+                f"{self.base_url}/chat/completions", data=body,
+                headers={"Content-Type": "application/json",
+                         "Authorization": f"Bearer {self.api_key}"},
+                method="POST")
+            content_parts: list[str] = []
+            calls_by_idx: dict[int, dict] = {}
+            usage = None
+            try:
+                with _OPENER.open(req, timeout=self.timeout) as resp:
+                    for raw in resp:
+                        line = raw.decode("utf-8", "replace").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        payload = line[5:].strip()
+                        if payload == "[DONE]":
+                            break
+                        chunk = json.loads(payload)
+                        if chunk.get("usage"):
+                            usage = chunk["usage"]
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+                        if delta.get("content"):
+                            content_parts.append(delta["content"])
+                            if on_token:
+                                on_token(delta["content"])
+                        for tc in delta.get("tool_calls") or []:
+                            idx = tc.get("index", 0)
+                            slot = calls_by_idx.setdefault(
+                                idx, {"id": "", "name": "", "arguments": ""})
+                            if tc.get("id"):
+                                slot["id"] = tc["id"]
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                slot["name"] = fn["name"]
+                            if fn.get("arguments"):
+                                slot["arguments"] += fn["arguments"]
+                break
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "replace")[:300] if e.fp else ""
+                if e.code != 429 and e.code < 500:
+                    raise ModelError(
+                        f"模型接口返回 HTTP {e.code}：{detail or e.reason}") from e
+                last_err = e
+            except _RETRYABLE as e:
+                if content_parts:  # 已吐了一半，不重试避免重复
+                    raise ModelError(f"流式输出中断：{e}") from e
+                last_err = e
+            if attempt < self.max_attempts:
+                time.sleep(min(2 * 2 ** (attempt - 1), 16))
+        else:
+            raise ModelError(
+                f"模型接口连接失败（已重试 {self.max_attempts} 次）：{last_err}。"
+            ) from last_err
+        calls = []
+        for idx in sorted(calls_by_idx):
+            slot = calls_by_idx[idx]
+            try:
+                args = json.loads(slot["arguments"] or "{}")
+            except json.JSONDecodeError:
+                args = {}
+            calls.append({"id": slot["id"] or f"call-{idx}",
+                          "name": slot["name"], "arguments": args})
+        return {"content": "".join(content_parts) or None,
+                "tool_calls": calls, "usage": usage}

@@ -162,7 +162,7 @@ def import_document(store: MemoryStore, filename: str, data: bytes,
         store.save_fact(content, layer="knowledge", source=f"doc:{filename}",
                         key=f"doc.{slug}.{i:03d}")
     sha = hashlib.sha256(data).hexdigest()
-    doc_id = store.add_document(filename, sha, len(data), len(points))
+    doc_id = store.add_document(filename, sha, len(data), len(points), archive_id=archive_id)
     store.log_event("document_imported", {
         "filename": filename, "chunks": len(points), "replaced": replaced,
     })

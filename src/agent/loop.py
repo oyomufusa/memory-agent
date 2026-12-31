@@ -18,13 +18,17 @@ SYSTEM_PROMPT = (
     "回答涉及用户历史信息的问题前，先用 search_knowledge 检索，只依据检索结果作答，"
     "查不到就明说查不到，不要编造。用户问某事改过没有时，用 memory_history 查版本历史。"
     "用户给出 GitHub 链接时，用 fetch_github 抓取存档后再总结。"
+    "用户要求画图（树状图/时间线/流程图/思维导图/甘特图等）时，"
+    "输出 mermaid 代码块（```mermaid ... ```），前端会渲染成图；"
+    "时间线用 timeline，层级结构用 graph TD 或 mindmap，"
+    "流程用 flowchart，排期用 gantt。节点文字简短，不要用特殊符号。"
     "用户要求总结已导入的文档时，先用 search_knowledge 多查几个关键词"
     "把相关知识点找全，再基于检索结果总结，不要凭空编。"
 )
 
 
 def run_agent(model, store: MemoryStore, user_text: str, max_steps: int = 8,
-              session_id: str | None = None, extract: bool = False,
+              session_id: str | None = None, extract: bool = False, on_token=None,
               archive_id: int | None = None,
               history: list[dict] | None = None) -> dict:
     import uuid
@@ -39,28 +43,64 @@ def run_agent(model, store: MemoryStore, user_text: str, max_steps: int = 8,
     if known_keys:
         # 把已有事实键清单给模型，同一件事照单复用，防 key 漂移。
         system += "当前已有的事实键：" + "、".join(known_keys) + "。"
+    # 预检索：系统先本地检索相关记忆注入上下文，模型能直答就直答，
+    # 省掉一轮「决定调检索工具」的模型调用（聊天慢的主因）。
+    prefetched = []
+    try:
+        prefetched = store.search(user_text, limit=6)
+    except Exception:  # noqa: BLE001 - 预检索失败不挡对话
+        prefetched = []
+    if prefetched:
+        lines = "\n".join(
+            f"[记忆#{m.id}]（{m.source}）{m.content[:500]}"
+            for m in prefetched)
+        system += (
+            "\n系统已预检索到以下相关记忆，能直接回答就直接回答并标注"
+            "引用标记，不要再调 search_knowledge 重复检索；资料不足、"
+            "或需要执行保存/任务/抓取等操作时再调工具。\n" + lines)
     messages: list[dict] = [{"role": "system", "content": system}]
-    # 同一存档的历史消息带上，让对话有上下文（只取最近 20 条）。
-    for m in (history or [])[-20:]:
+    # 同一存档的历史消息带上（最近 10 条、每条截断，控制首字延迟与费用）。
+    for m in (history or [])[-10:]:
         if m["role"] in ("user", "assistant"):
-            messages.append({"role": m["role"], "content": m["content"]})
+            messages.append({"role": m["role"],
+                             "content": m["content"][:1000]})
     messages.append({"role": "user", "content": user_text})
     trace: list[dict] = []
+    usage_total = 0
 
     for step in range(1, max_steps + 1):
         try:
-            resp = model.chat(messages, TOOL_SCHEMAS)
+            resp = (model.chat_stream(messages, TOOL_SCHEMAS, on_token)
+                    if on_token and hasattr(model, 'chat_stream')
+                    else model.chat(messages, TOOL_SCHEMAS))
         except Exception as e:
             # 模型接口故障（网络断开等）记入事件存档并友好返回，
             # 不让 traceback 甩到用户脸上；已执行的工具结果保留在 trace。
             store.log_event("error", {"error": str(e)}, session_id)
-            return {"answer": "", "trace": trace, "steps": step,
-                    "session_id": session_id, "error": str(e)}
+            done = [t["tool"] for t in trace
+                    if isinstance(t.get("result"), dict)
+                    and "error" not in t["result"]]
+            answer = ""
+            if done:
+                answer = (f"操作已完成（执行了 {len(done)} 步："
+                          f"{'、'.join(done)}），但模型最后生成回复时"
+                          f"接口失败：{e}")
+            return {"answer": answer, "trace": trace, "steps": step,
+                    "session_id": session_id, "error": str(e),
+                    "usage": usage_total}
+        if resp.get("usage"):
+            usage_total += resp["usage"].get("total_tokens") or 0
         calls = resp.get("tool_calls") or []
         if not calls:
             answer = resp.get("content") or ""
             store.log_event("assistant_answer", {"text": answer}, session_id)
             sources, seen = [], set()
+            for m in prefetched:
+                if m.id not in seen and f"[记忆#{m.id}]" in answer:
+                    seen.add(m.id)
+                    sources.append({"id": m.id, "key": m.key,
+                                    "source": m.source,
+                                    "preview": m.content[:60]})
             for entry in trace:
                 result = entry.get("result")
                 items = result.get("results") if isinstance(result, dict) else result
@@ -74,7 +114,8 @@ def run_agent(model, store: MemoryStore, user_text: str, max_steps: int = 8,
                                 "source": item.get("source"),
                                 "preview": (item.get("content") or "")[:60]})
             result = {"answer": answer, "trace": trace, "steps": step,
-                      "session_id": session_id, "sources": sources}
+                      "session_id": session_id, "sources": sources,
+                      "usage": usage_total}
             if extract:
                 result["extraction"] = _extract_after_turn(
                     model, store, user_text, answer, trace, session_id)

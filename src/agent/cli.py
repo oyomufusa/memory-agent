@@ -76,6 +76,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--strategy", default="both",
                         choices=["on", "off", "both"],
                         help="评测策略：开/关冲突裁决，默认 both 对比")
+    parser.add_argument("--scenarios", default="evals/scenarios.json",
+                        help="评测场景文件，v2 用 evals/scenarios-v2.json")
+    parser.add_argument("--runs", type=int, default=1,
+                        help="整集重复次数，论文数字用 3")
+    parser.add_argument("--mask-timestamps", action="store_true",
+                        help="遮蔽搜索结果时间戳/版本，只测裁决机制")
     parser.add_argument("--import", dest="import_files", nargs="+",
                         metavar="FILE",
                         help="导入文档（pdf/docx/txt/md），拆知识点存档")
@@ -130,18 +136,24 @@ def main(argv: list[str] | None = None) -> int:
     if args.eval:
         from .evaluate import load_scenarios, run_eval
 
-        scenarios = load_scenarios(split=args.split)
+        scenarios = load_scenarios(path=args.scenarios,
+                                   split=args.split)
         strategies = {"on": [True], "off": [False],
                       "both": [True, False]}[args.strategy]
         print(f"评测 {len(scenarios)} 条场景（split={args.split}），"
               f"策略 {args.strategy}，每条 3 轮对话…")
         for adjudication in strategies:
-            summary = run_eval(model, scenarios, adjudication)
+            summary = run_eval(model, scenarios, adjudication,
+                               mask_timestamps=args.mask_timestamps,
+                               runs=args.runs)
             label = "开冲突裁决" if adjudication else "关冲突裁决"
-            print(f"\n[{label}] 准确率 {summary['passed']}/{summary['total']}"
-                  f" = {summary['accuracy']:.0%}，"
-                  f"旧事实误报 {summary['stale_reported']}/{summary['total']}"
-                  f" = {summary['stale_rate']:.0%}")
+            print(f"\n[{label}] 准确率 {summary['accuracy']:.0%}"
+                  + (f"（{args.runs} 次均值，范围 "
+                     f"{summary['accuracy_range'][0]:.0%}-"
+                     f"{summary['accuracy_range'][1]:.0%}）"
+                     if args.runs > 1 else
+                     f"（{summary['passed']}/{summary['total']}）")
+                  + f"，旧事实误报率 {summary['stale_rate']:.0%}")
             for d in summary["details"]:
                 mark = "✓" if d["passed"] else "✗"
                 print(f"  {mark} {d['id']}: {d['answer'][:80]}")

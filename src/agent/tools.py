@@ -77,6 +77,29 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "add_tasks",
+            "description": "一次批量添加多条待办。提取多个待办/时间节点时"
+                           "必须用这个，不要一条条调 add_task。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tasks": {"type": "array", "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "due": {"type": "string",
+                                    "description": "YYYY-MM-DD HH:MM，可选"},
+                        },
+                        "required": ["title"],
+                    }},
+                },
+                "required": ["tasks"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_tasks",
             "description": "列出待办事务。",
             "parameters": {"type": "object", "properties": {}},
@@ -148,14 +171,18 @@ def execute_tool(store: MemoryStore, name: str, args: dict) -> dict:
                     "superseded_id": decision["superseded_id"],
                     "canonicalized_from": decision.get("canonicalized_from")}
         if name == "search_knowledge":
-            items = store.search(args.get("query", ""))
+            items = store.search(args.get("query", ""), limit=6)
             # 结果带 key/version：模型改说法时直接复用原 key，
             # 不用猜（实测猜错过 preference.coffee，白查一轮）。
+            mask = getattr(store, "mask_timestamps", False)
             return {
                 "results": [
-                    {"id": i.id, "layer": i.layer, "content": i.content,
-                     "key": i.key, "version": i.version,
-                     "created_at": i.created_at}
+                    {"id": i.id, "layer": i.layer,
+                     "content": i.content[:600],
+                     "key": i.key,
+                     **({} if mask else
+                        {"version": i.version,
+                         "created_at": i.created_at})}
                     for i in items
                 ]
             }
@@ -171,6 +198,9 @@ def execute_tool(store: MemoryStore, name: str, args: dict) -> dict:
             }
         if name == "add_task":
             return store.add_task(args["title"], args.get("due"))
+        if name == "add_tasks":
+            return {"added": [store.add_task(t["title"], t.get("due"))
+                              for t in args["tasks"]]}
         if name == "list_tasks":
             return {"tasks": store.list_tasks()}
         if name == "update_task":

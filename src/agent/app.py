@@ -5,19 +5,22 @@
 """
 from __future__ import annotations
 
+import json
 import os
+import queue
+import threading
 from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
 from .cli import load_dotenv
 from .ingest import IngestError, import_document
 from .keywords import extract_keywords
 from .loop import run_agent
-from .model import OpenAICompatibleModel
+from .model import ModelError, OpenAICompatibleModel
 from .replay import compare_strategies
 from .store import MemoryStore
 
@@ -34,9 +37,64 @@ def mem_dict(item) -> dict:
     return d
 
 
+_embed_lock = threading.Lock()
+_embed_running = False
+
+
+def _schedule_auto_embed() -> None:
+    """新记忆自动生成向量索引：后台线程补齐缺失的，不阻塞请求。
+    未配置 embedding 时直接跳过（检索自动回退关键词）。"""
+    global _embed_running
+    from .embeddings import embed_config
+    if embed_config() is None:
+        return
+    with _embed_lock:
+        if _embed_running:
+            return
+        _embed_running = True
+
+    def work() -> None:
+        global _embed_running
+        try:
+            store = get_store()
+            try:
+                store.backfill_embeddings()
+            finally:
+                store.close()
+        except Exception:  # noqa: BLE001 - 后台补齐失败不影响主流程
+            pass
+        finally:
+            with _embed_lock:
+                _embed_running = False
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+@app.middleware("http")
+async def _auto_embed_middleware(request: Request, call_next):
+    response = await call_next(request)
+    if request.method == "POST" and any(
+            k in request.url.path for k in
+            ("/import", "/chat", "/messages", "/marks",
+             "/memories", "/consolidate")):
+        _schedule_auto_embed()
+    return response
+
+
+@app.on_event("startup")
+def _startup_auto_embed() -> None:
+    _schedule_auto_embed()
+
+
 def get_store() -> MemoryStore:
     # 每请求新建连接，避免 sqlite 跨线程问题，也能看到最新数据。
     return MemoryStore(os.environ.get("MEMORY_DB", "data/memory.db"))
+
+
+def _original_path(filename: str) -> Path:
+    # 原文件存数据库旁边的 files/，只取文件名防路径穿越。
+    db = Path(os.environ.get("MEMORY_DB", "data/memory.db"))
+    return db.parent / "files" / Path(filename).name
 
 
 class ChatRequest(BaseModel):
@@ -46,7 +104,69 @@ class ChatRequest(BaseModel):
 
 @app.get("/")
 def index() -> FileResponse:
-    return FileResponse(STATIC / "index.html")
+    return FileResponse(STATIC / "index.html",
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.get("/manifest.json")
+def manifest() -> FileResponse:
+    return FileResponse(STATIC / "manifest.json", media_type="application/manifest+json")
+
+
+@app.get("/mermaid.min.js")
+def mermaid_js() -> FileResponse:
+    path = STATIC / "mermaid.min.js"
+    if not path.exists():
+        path = STATIC / "mermaid.txt"
+    return FileResponse(path, media_type="application/javascript")
+
+
+@app.get("/pdf.min.js")
+def pdf_js() -> FileResponse:
+    path = STATIC / "pdf.min.js"
+    if not path.exists():
+        path = STATIC / "pdf.txt"
+    return FileResponse(path, media_type="application/javascript")
+
+
+@app.get("/pdf.worker.min.js")
+def pdf_worker_js() -> FileResponse:
+    path = STATIC / "pdf.worker.min.js"
+    if not path.exists():
+        path = STATIC / "pdf.worker.txt"
+    return FileResponse(path, media_type="application/javascript")
+
+
+@app.get("/pdf_viewer.min.js")
+def pdf_viewer_js() -> FileResponse:
+    path = STATIC / "pdf-viewer.min.js"
+    if not path.exists():
+        path = STATIC / "pdf-viewer.txt"
+    return FileResponse(path, media_type="application/javascript")
+
+
+@app.get("/pdf_viewer.css")
+def pdf_viewer_css() -> FileResponse:
+    path = STATIC / "pdf_viewer.css"
+    if not path.exists():
+        path = STATIC / "pdf-viewer-css.txt"
+    return FileResponse(path, media_type="text/css")
+
+
+@app.get("/images/{name}")
+def pdf_image(name: str) -> FileResponse:
+    return FileResponse(STATIC / "pdf-images" / name,
+                        media_type="image/svg+xml")
+
+
+@app.get("/favicon.ico")
+def favicon() -> FileResponse:
+    return FileResponse(STATIC / "icon.svg", media_type="image/svg+xml")
+
+
+@app.get("/icon.svg")
+def icon() -> FileResponse:
+    return FileResponse(STATIC / "icon.svg", media_type="image/svg+xml")
 
 
 @app.get("/health")
@@ -107,6 +227,13 @@ async def import_file(request: Request, filename: str = "未命名",
     store = get_store()
     try:
         report = import_document(store, filename, data, archive_id=archive_id)
+        try:
+            target = _original_path(filename)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            report["has_original"] = True
+        except OSError:
+            report["has_original"] = False
         if archive_id:
             store.add_message(
                 archive_id, "assistant",
@@ -171,6 +298,15 @@ def create_archive(req: ArchiveRequest) -> dict:
         store.close()
 
 
+@app.delete("/api/archives/{archive_id}/messages/from/{message_id}")
+def truncate_messages(archive_id: int, message_id: int) -> dict:
+    store = get_store()
+    try:
+        return {"deleted": store.truncate_messages(archive_id, message_id)}
+    finally:
+        store.close()
+
+
 @app.get("/api/archives/{archive_id}")
 def archive_detail(archive_id: int) -> dict:
     store = get_store()
@@ -181,6 +317,104 @@ def archive_detail(archive_id: int) -> dict:
         return {"archive": archive, "messages": store.list_messages(archive_id)}
     finally:
         store.close()
+
+
+@app.get("/api/archives/{archive_id}/overview")
+def project_overview(archive_id: int) -> dict:
+    store = get_store()
+    try:
+        data = store.project_overview(archive_id)
+        if not data:
+            raise HTTPException(404, "项目不存在")
+        return data
+    finally:
+        store.close()
+
+
+@app.get("/api/archives/{archive_id}/mindmap")
+def project_mindmap(archive_id: int) -> dict:
+    store = get_store()
+    try:
+        cached = store.load_mindmap(archive_id)
+        if cached:
+            return {"tree": cached["tree"], "ai": True,
+                    "generated_at": cached["generated_at"]}
+        tree = store.build_mindmap(archive_id)
+        if not tree:
+            raise HTTPException(404, "项目不存在")
+        return {"tree": tree, "ai": False, "generated_at": None}
+    finally:
+        store.close()
+
+
+@app.post("/api/archives/{archive_id}/mindmap/ai")
+def project_mindmap_ai(archive_id: int) -> dict:
+    """AI 把项目文档按主题聚类生成脑图，缓存复用；一次模型调用。"""
+    model = _model_or_503()
+    store = get_store()
+    try:
+        overview = store.project_overview(archive_id)
+        if not overview:
+            raise HTTPException(404, "项目不存在")
+        docs = overview["documents"]
+        if not docs:
+            raise HTTPException(400, "项目里还没有文档，先导入资料")
+        listing = "\n".join(
+            f"- {d['filename']}（{d['active_chunks']} 个知识点）"
+            f"：{d['summary'][:80]}" for d in docs)
+        prompt = (
+            "把下面这个项目的文档按主题聚类成脑图。只输出 JSON 数组，"
+            '格式 [{"theme": "主题名", "docs": ["文件名"]}]，'
+            "主题 3-6 个、名字简短，每篇文档恰好出现一次，不要解释。\n"
+            f"项目：{overview['archive']['title']}\n文档：\n{listing}")
+        try:
+            result = model.chat([{"role": "user", "content": prompt}])
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"模型接口失败：{exc}") from exc
+        content = (result.get("content") or "").strip()
+        start, end = content.find("["), content.rfind("]")
+        themes = None
+        if start >= 0 and end > start:
+            try:
+                themes = json.loads(content[start:end + 1])
+            except json.JSONDecodeError:
+                themes = None
+        if not isinstance(themes, list) or not themes:
+            raise HTTPException(502, "模型没返回可解析的主题结构，再试一次")
+        tree = store.build_mindmap(archive_id, themes=themes)
+        store.save_mindmap(archive_id, tree)
+        return {"tree": tree, "ai": True}
+    finally:
+        store.close()
+
+
+def _lan_ip() -> str | None:
+    import socket
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            return sock.getsockname()[0]
+    except OSError:
+        return None
+
+
+@app.get("/api/lan")
+def lan_status() -> dict:
+    enabled = os.environ.get("MEMORY_HOST", "127.0.0.1") == "0.0.0.0"
+    ip = _lan_ip()
+    return {"enabled": enabled,
+            "url": f"http://{ip}:8000" if ip else None}
+
+
+class LanRequest(BaseModel):
+    enabled: bool
+
+
+@app.post("/api/lan")
+def lan_set(req: LanRequest) -> dict:
+    _write_env({"MEMORY_HOST": "0.0.0.0" if req.enabled else "127.0.0.1"})
+    return {"enabled": req.enabled, "need_restart": True,
+            "url": f"http://{_lan_ip()}:8000" if _lan_ip() else None}
 
 
 @app.post("/api/archives/{archive_id}/messages")
@@ -203,7 +437,7 @@ def archive_message(archive_id: int, req: ChatRequest) -> dict:
         result = run_agent(model, store, req.text, extract=req.extract,
                            archive_id=archive_id, history=history,
                            session_id=f"archive-{archive_id}")
-        answer = (result.get("error") or result["answer"]
+        answer = (result["answer"] or result.get("error")
                   or "（模型没有给出文字回答，请再发一次）")
         store.add_message(archive_id, "assistant", answer)
         # 总结卡片自动更新：标题取首句，摘要取最近一问一答（规则版，零成本）。
@@ -218,6 +452,128 @@ def archive_message(archive_id: int, req: ChatRequest) -> dict:
         store.close()
 
 
+@app.post("/api/archives/{archive_id}/messages/stream")
+def archive_message_stream(archive_id: int, req: ChatRequest):
+    api_key = os.environ.get("MODEL_API_KEY", "")
+    if not api_key:
+        raise HTTPException(503, "未配置 MODEL_API_KEY（见 .env.example）")
+    model = OpenAICompatibleModel(
+        api_key=api_key,
+        model=os.environ.get("MODEL_NAME", "deepseek-v4-flash"),
+        base_url=os.environ.get("MODEL_BASE_URL", "https://api.deepseek.com"))
+    q: queue.Queue = queue.Queue()
+
+    def work():
+        store = get_store()
+        try:
+            archive = store.get_archive(archive_id)
+            if not archive:
+                q.put({"type": "error", "error": "存档不存在"})
+                return
+            history = store.list_messages(archive_id)
+            store.add_message(archive_id, "user", req.text)
+            result = run_agent(
+                model, store, req.text, extract=req.extract,
+                archive_id=archive_id, history=history,
+                session_id=f"archive-{archive_id}",
+                on_token=lambda t: q.put({"type": "token", "text": t}))
+            answer = (result["answer"] or result.get("error")
+                      or "（模型没有给出文字回答，请再发一次）")
+            store.add_message(archive_id, "assistant", answer)
+            title = archive["title"]
+            if title == "未命名存档":
+                title = req.text.strip()[:24] or title
+            summary = f"{req.text.strip()[:40]} → {answer.strip()[:60]}"
+            store.update_archive(archive_id, title=title, summary=summary)
+            result["archive"] = store.get_archive(archive_id)
+            q.put({"type": "done", "result": result})
+        except Exception as e:  # noqa: BLE001
+            q.put({"type": "error", "error": str(e)})
+        finally:
+            store.close()
+            q.put(None)
+
+    threading.Thread(target=work, daemon=True).start()
+
+    def gen():
+        while True:
+            item = q.get()
+            if item is None:
+                break
+            yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+@app.get("/api/archives/{archive_id}/export")
+def export_archive(archive_id: int):
+    store = get_store()
+    try:
+        archive = store.get_archive(archive_id)
+        if not archive:
+            raise HTTPException(404, "存档不存在")
+        lines = [f"# {archive['title']}", ""]
+        for m in store.list_messages(archive_id):
+            who = "我" if m["role"] == "user" else "智能体"
+            lines += [f"**{who}**（{m['created_at'][:16]}）", "", m["content"], ""]
+        return PlainTextResponse(
+            "\n".join(lines), media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition":
+                     f'attachment; filename="archive-{archive_id}.md"'})
+    finally:
+        store.close()
+
+
+PRESETS = {
+    "zhipu": ("智谱 GLM 免费", "https://open.bigmodel.cn/api/paas/v4",
+              "glm-4.7-flash"),
+    "siliconflow": ("硅基流动", "https://api.siliconflow.cn/v1",
+                    "deepseek-ai/DeepSeek-V4.1-Flash"),
+    "deepseek": ("DeepSeek 官方", "https://api.deepseek.com",
+                 "deepseek-v4-flash"),
+}
+
+
+@app.get("/api/presets")
+def list_presets() -> dict:
+    # 自动认领：当前 .env 的 Key 按接口地址归到对应厂商，免重填
+    base = os.environ.get("MODEL_BASE_URL", "").rstrip("/")
+    key = os.environ.get("MODEL_API_KEY", "")
+    if key:
+        for pid, (_, pbase, _) in PRESETS.items():
+            env_name = f"PRESET_{pid.upper()}_KEY"
+            if base == pbase and not os.environ.get(env_name):
+                _write_env({env_name: key})
+    return {"presets": [
+        {"id": k, "label": v[0], "base_url": v[1], "model": v[2],
+         "has_key": bool(os.environ.get(f"PRESET_{k.upper()}_KEY")),
+         "active": os.environ.get("MODEL_BASE_URL", "").rstrip("/") == v[1]}
+        for k, v in PRESETS.items()]}
+
+
+class PresetRequest(BaseModel):
+    preset: str
+    api_key: str | None = None
+
+
+@app.post("/api/presets/apply")
+def apply_preset(req: PresetRequest) -> dict:
+    if req.preset not in PRESETS:
+        raise HTTPException(400, "未知预设")
+    label, base_url, model_name = PRESETS[req.preset]
+    key_env = f"PRESET_{req.preset.upper()}_KEY"
+    values = {"MODEL_BASE_URL": base_url, "MODEL_NAME": model_name}
+    if req.api_key:
+        values[key_env] = req.api_key
+        values["MODEL_API_KEY"] = req.api_key
+    elif os.environ.get(key_env):
+        values["MODEL_API_KEY"] = os.environ[key_env]
+    else:
+        raise HTTPException(400, f"{label} 还没填过 API Key")
+    _write_env(values)
+    return {"applied": req.preset, "label": label, "model": model_name}
+
+
 @app.get("/api/documents/{filename}")
 def document_detail(filename: str) -> dict:
     store = get_store()
@@ -226,6 +582,8 @@ def document_detail(filename: str) -> dict:
         if not chunks:
             raise HTTPException(404, "文档不存在")
         return {"filename": filename,
+                "has_original": _original_path(filename).is_file(),
+                "ext": Path(filename).suffix.lower(),
                 "chunks": [asdict(c) for c in chunks]}
     finally:
         store.close()
@@ -282,7 +640,8 @@ def import_url(req: UrlRequest) -> dict:
 
 
 class ArchivePatch(BaseModel):
-    title: str
+    title: str | None = None
+    pinned: int | None = None
 
 
 @app.patch("/api/archives/{archive_id}")
@@ -291,29 +650,69 @@ def rename_archive(archive_id: int, req: ArchivePatch) -> dict:
     try:
         if not store.get_archive(archive_id):
             raise HTTPException(404, "存档不存在")
-        store.update_archive(archive_id, title=req.title.strip() or "未命名存档")
+        store.update_archive(
+            archive_id,
+            title=(req.title.strip() or "未命名存档") if req.title else None,
+            pinned=req.pinned)
         return store.get_archive(archive_id)
     finally:
         store.close()
 
 
 @app.delete("/api/archives/{archive_id}")
-def delete_archive(archive_id: int) -> dict:
+def delete_archive(archive_id: int, cascade: str = "none") -> dict:
     store = get_store()
     try:
-        return {"deleted": store.delete_archive(archive_id)}
+        result = store.delete_archive(archive_id, cascade)
+        for name in result.get("document_files", []):
+            _original_path(name).unlink(missing_ok=True)
+        return result
     finally:
         store.close()
 
 
-def _model_or_503() -> OpenAICompatibleModel:
+def _model_or_503(max_attempts: int = 5,
+                  timeout: float = 60) -> OpenAICompatibleModel:
     api_key = os.environ.get("MODEL_API_KEY", "")
     if not api_key:
         raise HTTPException(503, "未配置 MODEL_API_KEY（见 .env.example）")
     return OpenAICompatibleModel(
         api_key=api_key,
         model=os.environ.get("MODEL_NAME", "deepseek-v4-flash"),
-        base_url=os.environ.get("MODEL_BASE_URL", "https://api.deepseek.com"))
+        base_url=os.environ.get("MODEL_BASE_URL", "https://api.deepseek.com"),
+        timeout=timeout, max_attempts=max_attempts)
+
+
+class TranslateRequest(BaseModel):
+    text: str
+    target: str = "中文"
+
+
+@app.post("/api/translate")
+def translate(req: TranslateRequest) -> dict:
+    model = _model_or_503(max_attempts=2, timeout=30)
+    text = req.text.strip()[:6000]
+    if not text:
+        raise HTTPException(400, "没有要翻译的文字")
+    try:
+        result = model.chat([
+            {"role": "system", "content":
+             f"你是翻译引擎。把用户文字翻译成{req.target}，只输出译文，"
+             "保留原有格式和术语，不解释、不加前缀。"},
+            {"role": "user", "content": text}])
+    except ModelError as exc:
+        raise HTTPException(502, f"模型接口失败：{exc}") from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, f"翻译出错：{type(exc).__name__}: {exc}") from exc
+    translation = (result.get("content") or "").strip()
+    if not translation:
+        result = model.chat([
+            {"role": "user", "content":
+             f"把下面文字翻译成{req.target}，只输出译文：\n{text[:3000]}"}])
+        translation = (result.get("content") or "").strip()
+    if not translation:
+        raise HTTPException(502, "模型没返回译文，换个模型预设再试")
+    return {"translation": translation}
 
 
 class FlashcardGenRequest(BaseModel):
@@ -403,6 +802,11 @@ def save_settings(req: SettingsRequest) -> dict:
                if k in _SETTINGS_KEYS and isinstance(v, str) and v.strip()}
     if not updates:
         return {"saved": []}
+    _write_env(updates)
+    return {"saved": sorted(updates)}
+
+
+def _write_env(updates: dict) -> None:
     path = _env_path()
     lines = path.read_text(encoding="utf-8").splitlines() \
         if path.exists() else []
@@ -420,7 +824,6 @@ def save_settings(req: SettingsRequest) -> dict:
             new_lines.append(f"{key}={value}")
     path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
     os.environ.update(updates)
-    return {"saved": sorted(updates)}
 
 
 @app.get("/api/flashcards")
@@ -564,11 +967,25 @@ def flashcards_delete_batch(req: BatchDeleteRequest) -> dict:
         store.close()
 
 
+@app.get("/api/documents/{filename}/file")
+def document_file(filename: str) -> FileResponse:
+    path = _original_path(filename)
+    if not path.is_file():
+        raise HTTPException(404, "原文件未保存，重新导入一次即可预览")
+    media = {".pdf": "application/pdf", ".txt": "text/plain; charset=utf-8",
+             ".md": "text/plain; charset=utf-8"}.get(
+                 path.suffix.lower(), "application/octet-stream")
+    return FileResponse(path, media_type=media,
+                        content_disposition_type="inline")
+
+
 @app.delete("/api/documents/{filename}")
 def document_delete(filename: str) -> dict:
     store = get_store()
     try:
-        return store.delete_document(filename)
+        result = store.delete_document(filename)
+        _original_path(filename).unlink(missing_ok=True)
+        return result
     finally:
         store.close()
 
@@ -581,7 +998,12 @@ class RenameRequest(BaseModel):
 def document_rename(filename: str, req: RenameRequest) -> dict:
     store = get_store()
     try:
-        return {"renamed": store.rename_document(filename, req.name)}
+        renamed = store.rename_document(filename, req.name)
+        if renamed:
+            old_path = _original_path(filename)
+            if old_path.is_file():
+                old_path.replace(_original_path(req.name.strip()))
+        return {"renamed": renamed}
     finally:
         store.close()
 
@@ -618,6 +1040,29 @@ def tasks_add(req: TaskRequest) -> dict:
         store.close()
 
 
+class AlarmRequest(BaseModel):
+    alarm_at: str | None = None
+    alarm_text: str | None = None
+
+
+@app.post("/api/tasks/{task_id}/alarm")
+def tasks_alarm(task_id: int, req: AlarmRequest) -> dict:
+    store = get_store()
+    try:
+        return {"ok": store.set_task_alarm(task_id, req.alarm_at, req.alarm_text)}
+    finally:
+        store.close()
+
+
+@app.post("/api/tasks/{task_id}/complete")
+def tasks_complete(task_id: int) -> dict:
+    store = get_store()
+    try:
+        return {"ok": store.complete_task(task_id)}
+    finally:
+        store.close()
+
+
 @app.post("/api/tasks/{task_id}/toggle")
 def tasks_toggle(task_id: int) -> dict:
     store = get_store()
@@ -636,11 +1081,121 @@ def tasks_delete(task_id: int) -> dict:
         store.close()
 
 
-@app.get("/api/graph")
-def graph() -> dict:
+class MarkRequest(BaseModel):
+    filename: str
+    text: str
+    archive_id: int | None = None
+    color: str = "yellow"
+    page: int | None = None
+    rects: str | None = None
+
+
+@app.post("/api/marks")
+def add_mark(req: MarkRequest) -> dict:
     store = get_store()
     try:
-        return store.graph_data()
+        return store.add_mark(req.filename, req.text, req.archive_id, req.color, page=req.page, rects=req.rects)
+    finally:
+        store.close()
+
+
+@app.get("/api/marks")
+def marks(archive_id: int | None = None) -> dict:
+    store = get_store()
+    try:
+        return {"marks": store.list_marks(archive_id)}
+    finally:
+        store.close()
+
+
+@app.delete("/api/marks/{mark_id}")
+def delete_mark(mark_id: int) -> dict:
+    store = get_store()
+    try:
+        return {"deleted": store.delete_mark(mark_id)}
+    finally:
+        store.close()
+
+
+@app.get("/api/graphs")
+def graphs() -> dict:
+    store = get_store()
+    try:
+        return {"graphs": store.list_graphs()}
+    finally:
+        store.close()
+
+
+@app.delete("/api/graphs/{archive_id}")
+def delete_graph(archive_id: int) -> dict:
+    store = get_store()
+    try:
+        return {"deleted": store.delete_graph(archive_id)}
+    finally:
+        store.close()
+
+
+@app.get("/api/graph")
+def graph(archive_id: int | None = None, regenerate: bool = False,
+          filename: str | None = None) -> dict:
+    store = get_store()
+    try:
+        if filename:
+            return store.graph_data(archive_id=archive_id, filename=filename)
+        if archive_id is not None and not regenerate:
+            saved = store.load_graph(archive_id)
+            if saved:
+                return saved
+        data = store.graph_data(archive_id=archive_id)
+        if archive_id is not None:
+            store.save_graph(archive_id, data)
+            data = store.load_graph(archive_id) or data
+        return data
+    finally:
+        store.close()
+
+
+@app.get("/api/graph/path")
+def graph_path(from_q: str, to_q: str,
+               archive_id: int | None = None) -> dict:
+    store = get_store()
+    try:
+        return store.graph_path(from_q, to_q, archive_id=archive_id)
+    finally:
+        store.close()
+
+
+@app.get("/api/doc-graph")
+def doc_graph(archive_id: int) -> dict:
+    store = get_store()
+    try:
+        return store.doc_graph(archive_id)
+    finally:
+        store.close()
+
+
+class DocEdgeRequest(BaseModel):
+    archive_id: int
+    source: str
+    target: str
+    label: str = ""
+
+
+@app.post("/api/doc-edges")
+def add_doc_edge(req: DocEdgeRequest) -> dict:
+    store = get_store()
+    try:
+        return store.add_doc_edge(req.archive_id, req.source,
+                                  req.target, req.label)
+    finally:
+        store.close()
+
+
+@app.delete("/api/doc-edges/{edge_id}")
+def delete_doc_edge(edge_id: int) -> dict:
+    store = get_store()
+    try:
+        return {"deleted": store.delete_doc_edge(edge_id)}
     finally:
         store.close()
 
@@ -707,5 +1262,69 @@ def archive_summarize(archive_id: int) -> dict:
             summary=data.get("summary") or archive["summary"],
             tags=",".join(data.get("tags") or []))
         return store.get_archive(archive_id)
+    finally:
+        store.close()
+
+
+# ---------- 向量检索与记忆整理 ----------
+@app.get("/api/embeddings/status")
+def embeddings_status() -> dict:
+    from .embeddings import embed_config
+    store = get_store()
+    try:
+        return {**store.embedding_status(),
+                "configured": embed_config() is not None}
+    finally:
+        store.close()
+
+
+@app.post("/api/embeddings/backfill")
+def embeddings_backfill() -> dict:
+    store = get_store()
+    try:
+        return store.backfill_embeddings()
+    finally:
+        store.close()
+
+
+@app.post("/api/memories/clean")
+def clean_memories() -> dict:
+    store = get_store()
+    try:
+        return store.clean_repeated_prefixes()
+    finally:
+        store.close()
+
+
+@app.get("/api/consolidate/preview")
+def consolidate_preview() -> dict:
+    store = get_store()
+    try:
+        groups = store.consolidation_groups()
+        return {"groups": [[{"id": m.id, "content": m.content[:120],
+                             "key": m.key} for m in g] for g in groups]}
+    finally:
+        store.close()
+
+
+@app.post("/api/consolidate/apply")
+def consolidate_apply() -> dict:
+    """让模型把每组近似重复记忆合并成一条，旧版失效保留历史。"""
+    model = _model_or_503()
+    store = get_store()
+    try:
+        groups = store.consolidation_groups()
+        merged = []
+        for group in groups:
+            listing = "\n".join(f"- {m.content}" for m in group)
+            resp = model.chat([
+                {"role": "system", "content":
+                 "把下面几条近似重复的记忆合并成一条精炼、信息不丢失的记忆，"
+                 "只输出合并后的那句话，不要解释。"},
+                {"role": "user", "content": listing}], [])
+            text = (resp.get("content") or "").strip()
+            if text:
+                merged.append(([m.id for m in group], text))
+        return store.apply_consolidation(merged)
     finally:
         store.close()

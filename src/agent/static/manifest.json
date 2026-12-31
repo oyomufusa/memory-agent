@@ -1,0 +1,11 @@
+{
+  "name": "多粒度记忆智能体",
+  "short_name": "记忆智能体",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f9f9f8",
+  "theme_color": "#ffffff",
+  "icons": [
+    {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}
+  ]
+}

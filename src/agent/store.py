@@ -30,6 +30,19 @@ def normalize_key(key: str | None) -> str | None:
     return ".".join(parts) or None
 
 
+def _now_dt():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc)
+
+
+def _parse_dt(text: str):
+    from datetime import datetime, timezone
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return datetime.now(timezone.utc)
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -48,11 +61,18 @@ class MemoryItem:
     valid_to: str | None
     key: str | None = None  # 事实键，同一 key 的新旧说法构成版本链
     archive_id: int | None = None  # 所属存档（对话）
+    importance: float = 0.5  # 重要性 0-1，检索排序权重
+    access_count: int = 0  # 被检索命中次数，强化信号
+    last_accessed: str | None = None
 
 
 class MemoryStore:
     def __init__(self, db_path: str | Path = "data/memory.db",
-                 adjudication: bool = True):
+                 adjudication: bool = True,
+                 mask_timestamps: bool = False):
+        # mask_timestamps 仅评测消融用：搜索结果不给模型时间戳/版本，
+        # 保证开/关裁决两组唯一差别是旧事实是否失效。
+        self.mask_timestamps = mask_timestamps
         # adjudication=False 是消融对照组：保存时丢掉 key，
         # 新旧说法同时 active，模拟没有冲突裁决的普通记忆库。
         self.adjudication = adjudication
@@ -108,9 +128,15 @@ class MemoryStore:
                 sha256 TEXT NOT NULL,
                 size INTEGER NOT NULL,
                 chunks INTEGER NOT NULL,
-                imported_at TEXT NOT NULL
+                imported_at TEXT NOT NULL,
+                archive_id INTEGER
             )
             """)
+        dcols = {r[1] for r in self.conn.execute(
+            "PRAGMA table_info(documents)")}
+        if "archive_id" not in dcols:
+            self.conn.execute(
+                "ALTER TABLE documents ADD COLUMN archive_id INTEGER")
         self.conn.execute(
             """
             CREATE TABLE IF NOT EXISTS flashcards (
@@ -154,10 +180,34 @@ class MemoryStore:
             )
             """
         )
+        acols = {r[1] for r in self.conn.execute("PRAGMA table_info(archives)")}
+        tcols = {r[1] for r in self.conn.execute("PRAGMA table_info(tasks)")}
+        if tcols and "alarm" not in tcols:
+            self.conn.execute(
+                "ALTER TABLE tasks ADD COLUMN alarm INTEGER DEFAULT 1")
+        if tcols and "alarm_at" not in tcols:
+            self.conn.execute(
+                "ALTER TABLE tasks ADD COLUMN alarm_at TEXT")
+            self.conn.execute(
+                "ALTER TABLE tasks ADD COLUMN alarm_text TEXT")
+        if "pinned" not in acols:
+            self.conn.execute(
+                "ALTER TABLE archives ADD COLUMN pinned INTEGER DEFAULT 0")
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(memories)")}
         if "archive_id" not in cols:
             self.conn.execute(
                 "ALTER TABLE memories ADD COLUMN archive_id INTEGER")
+        for col, ddl in (
+                ("importance", "REAL DEFAULT 0.5"),
+                ("access_count", "INTEGER DEFAULT 0"),
+                ("last_accessed", "TEXT")):
+            if col not in cols:
+                self.conn.execute(
+                    f"ALTER TABLE memories ADD COLUMN {col} {ddl}")
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS embeddings ("
+            " memory_id INTEGER PRIMARY KEY, vector BLOB NOT NULL,"
+            " model TEXT, created_at TEXT)")
         fc_cols = {r[1] for r in
                    self.conn.execute("PRAGMA table_info(flashcards)")}
         if "archive_id" not in fc_cols:
@@ -184,7 +234,57 @@ class MemoryStore:
                 due TEXT,
                 done INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
-                done_at TEXT
+                done_at TEXT,
+                alarm INTEGER DEFAULT 1,
+                alarm_at TEXT,
+                alarm_text TEXT
+            )
+            """)
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS marks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                archive_id INTEGER,
+                filename TEXT NOT NULL,
+                text TEXT NOT NULL,
+                color TEXT DEFAULT 'yellow',
+                created_at TEXT NOT NULL
+            )
+            """)
+        mcols = {r[1] for r in self.conn.execute("PRAGMA table_info(marks)")}
+        if "color" not in mcols:
+            self.conn.execute(
+                "ALTER TABLE marks ADD COLUMN color TEXT DEFAULT 'yellow'")
+        if "page" not in mcols:
+            self.conn.execute("ALTER TABLE marks ADD COLUMN page INTEGER")
+        if "rects" not in mcols:
+            self.conn.execute("ALTER TABLE marks ADD COLUMN rects TEXT")
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS mindmaps (
+                archive_id INTEGER PRIMARY KEY,
+                data TEXT NOT NULL,
+                generated_at TEXT NOT NULL
+            )
+            """)
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS doc_edges (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                archive_id INTEGER,
+                source_file TEXT NOT NULL,
+                target_file TEXT NOT NULL,
+                label TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                UNIQUE(archive_id, source_file, target_file)
+            )
+            """)
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS graphs (
+                archive_id INTEGER PRIMARY KEY,
+                data TEXT NOT NULL,
+                generated_at TEXT NOT NULL
             )
             """)
         self.conn.commit()
@@ -226,28 +326,63 @@ class MemoryStore:
 
     def list_archives(self) -> list[dict]:
         rows = self.conn.execute(
-            "SELECT * FROM archives ORDER BY updated_at DESC, id DESC"
+            "SELECT * FROM archives ORDER BY pinned DESC, updated_at DESC, id DESC"
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def delete_archive(self, archive_id: int) -> bool:
-        """删存档和它的对话；记忆保留，只解除挂靠（卡片不丢）。"""
-        self.conn.execute(
-            "UPDATE memories SET archive_id = NULL WHERE archive_id = ?",
-            (archive_id,))
+    def delete_archive(self, archive_id: int,
+                       cascade: str = "none") -> dict:
+        """删存档。cascade: none 只删对话记忆保留；memories 连记忆/图谱；
+        all 再连文档与闪卡一起清空。"""
+        removed = {"memories": 0, "documents": 0, "flashcards": 0}
+        doc_sources = [r[0] for r in self.conn.execute(
+            "SELECT DISTINCT source FROM memories "
+            "WHERE archive_id = ? AND source LIKE 'doc:%'",
+            (archive_id,)).fetchall()]
+        if cascade in ("memories", "all"):
+            cur = self.conn.execute(
+                "DELETE FROM memories WHERE archive_id = ?", (archive_id,))
+            removed["memories"] = cur.rowcount
+        else:
+            self.conn.execute(
+                "UPDATE memories SET archive_id = NULL WHERE archive_id = ?",
+                (archive_id,))
+            self.conn.execute(
+                "UPDATE documents SET archive_id = NULL WHERE archive_id = ?",
+                (archive_id,))
+        if cascade == "all":
+            cur = self.conn.execute(
+                "DELETE FROM flashcards WHERE archive_id = ?", (archive_id,))
+            removed["flashcards"] = cur.rowcount
+            # 文档块已随 memories 删除，清理注册表里无块的文档
+            removed["document_files"] = [r[0] for r in self.conn.execute(
+                "SELECT DISTINCT filename FROM documents"
+                " WHERE archive_id = ?", (archive_id,)).fetchall()]
+            self.conn.execute(
+                "DELETE FROM documents WHERE archive_id = ?", (archive_id,))
+            for src in doc_sources:
+                name = src[4:]
+                left = self.conn.execute(
+                    "SELECT COUNT(*) FROM memories WHERE source = ?",
+                    (src,)).fetchone()[0]
+                if left == 0:
+                    self.conn.execute(
+                        "DELETE FROM documents WHERE filename = ?", (name,))
+                    removed["documents"] += 1
         self.conn.execute(
             "DELETE FROM messages WHERE archive_id = ?", (archive_id,))
         cur = self.conn.execute(
             "DELETE FROM archives WHERE id = ?", (archive_id,))
         self.conn.commit()
-        return cur.rowcount > 0
+        return {"deleted": cur.rowcount > 0, **removed}
 
     def update_archive(self, archive_id: int, title: str | None = None,
                        summary: str | None = None,
-                       tags: str | None = None) -> None:
+                       tags: str | None = None,
+                       pinned: int | None = None) -> None:
         fields, values = [], []
         for name, val in (("title", title), ("summary", summary),
-                          ("tags", tags)):
+                          ("tags", tags), ("pinned", pinned)):
             if val is not None:
                 fields.append(f"{name} = ?")
                 values.append(val)
@@ -269,6 +404,13 @@ class MemoryStore:
         self.conn.commit()
         return int(cur.lastrowid)
 
+    def truncate_messages(self, archive_id: int, from_id: int) -> int:
+        cur = self.conn.execute(
+            "DELETE FROM messages WHERE archive_id = ? AND id >= ?",
+            (archive_id, from_id))
+        self.conn.commit()
+        return cur.rowcount
+
     def list_messages(self, archive_id: int) -> list[dict]:
         rows = self.conn.execute(
             "SELECT * FROM messages WHERE archive_id = ? ORDER BY id",
@@ -286,11 +428,11 @@ class MemoryStore:
         return cur.rowcount
 
     def add_document(self, filename: str, sha256: str, size: int,
-                     chunks: int) -> int:
+                     chunks: int, archive_id: int | None = None) -> int:
         cur = self.conn.execute(
-            "INSERT INTO documents (filename, sha256, size, chunks, imported_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (filename, sha256, size, chunks, _now()),
+            "INSERT INTO documents (filename, sha256, size, chunks,"
+            " imported_at, archive_id) VALUES (?, ?, ?, ?, ?, ?)",
+            (filename, sha256, size, chunks, _now(), archive_id),
         )
         self.conn.commit()
         return int(cur.lastrowid)
@@ -372,25 +514,297 @@ class MemoryStore:
         self.conn.commit()
         return counts
 
-    def graph_data(self, limit: int = 60) -> dict:
-        """知识图谱：节点=有效记忆/文档，边=同存档/同键前缀/共享关键词。"""
+    def save_graph(self, archive_id: int, data: dict) -> None:
+        import json as _json
+        self.conn.execute(
+            "INSERT INTO graphs (archive_id, data, generated_at)"
+            " VALUES (?, ?, ?)"
+            " ON CONFLICT(archive_id) DO UPDATE SET data = excluded.data,"
+            " generated_at = excluded.generated_at",
+            (archive_id, _json.dumps(data, ensure_ascii=False), _now()))
+        self.conn.commit()
+
+    def load_graph(self, archive_id: int) -> dict | None:
+        import json as _json
+        row = self.conn.execute(
+            "SELECT data, generated_at FROM graphs WHERE archive_id = ?",
+            (archive_id,)).fetchone()
+        if not row:
+            return None
+        data = _json.loads(row[0])
+        data["generated_at"] = row[1]
+        return data
+
+    def add_mark(self, filename: str, text: str,
+                 archive_id: int | None = None,
+                 color: str = "yellow", page: int | None = None,
+                 rects: str | None = None) -> dict:
+        cur = self.conn.execute(
+            "INSERT INTO marks (archive_id, filename, text, color, page,"
+            " rects, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (archive_id, filename, text.strip(), color or "yellow",
+             page, rects, _now()))
+        self.conn.commit()
+        return {"id": cur.lastrowid, "filename": filename,
+                "text": text.strip(), "archive_id": archive_id,
+                "color": color or "yellow", "page": page, "rects": rects}
+
+    def list_marks(self, archive_id: int | None = None) -> list[dict]:
+        if archive_id is None:
+            rows = self.conn.execute(
+                "SELECT * FROM marks ORDER BY id").fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM marks WHERE archive_id = ? OR archive_id"
+                " IS NULL ORDER BY id", (archive_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_mark(self, mark_id: int) -> bool:
+        cur = self.conn.execute(
+            "DELETE FROM marks WHERE id = ?", (mark_id,))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def _archive_documents(self, archive_id: int) -> list[dict]:
+        """属于某对话（项目）的文档：登记表优先，旧数据从知识点反推。"""
+        docs = [d for d in self.list_documents()
+                if d.get("archive_id") == archive_id]
+        return docs
+
+    def project_overview(self, archive_id: int) -> dict | None:
+        archive = self.get_archive(archive_id)
+        if not archive:
+            return None
+        docs = self._archive_documents(archive_id)
+        marks = self.list_marks(archive_id)
+        marks = [m for m in marks if m.get("archive_id") == archive_id]
+        mems = [m for m in self.active_facts()
+                if m.archive_id == archive_id
+                and not (m.key or "").startswith("doc.")]
+        fc = self.flashcard_stats(archive_id)
+        messages = self.conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE archive_id = ?",
+            (archive_id,)).fetchone()[0]
+        return {
+            "archive": archive,
+            "documents": [{
+                "filename": d["filename"],
+                "active_chunks": d["active_chunks"],
+                "imported_at": d.get("imported_at"),
+                "summary": d.get("summary", ""),
+            } for d in docs],
+            "counts": {
+                "documents": len(docs),
+                "chunks": sum(d["active_chunks"] for d in docs),
+                "marks": len(marks),
+                "memories": len(mems),
+                "flashcards": fc["total"],
+                "flashcards_due": fc["due"],
+                "messages": messages,
+            },
+            "marks": marks,
+            "recent_memories": [
+                {"id": m.id, "content": m.content[:160], "layer": m.layer}
+                for m in mems[-5:]][::-1],
+        }
+
+    def _doc_sections(self, filename: str) -> list[dict]:
+        """文档的章节结构：按知识点标题分组计数。"""
+        import re as _re
+        counts: dict[str, int] = {}
+        order: list[str] = []
+        for c in self.document_chunks(filename):
+            if c.status != "active":
+                continue
+            m = _re.match(r"【([^】]{1,60})】", c.content)
+            title = m.group(1) if m else "正文"
+            if title not in counts:
+                counts[title] = 0
+                order.append(title)
+            counts[title] += 1
+        return [{"name": t, "kind": "section", "ref": filename,
+                 "count": counts[t], "children": []} for t in order]
+
+    def build_mindmap(self, archive_id: int,
+                      themes: list[dict] | None = None) -> dict | None:
+        """项目脑图树：项目→（主题→）文档→章节，另挂标注分支。"""
+        archive = self.get_archive(archive_id)
+        if not archive:
+            return None
+        docs = self._archive_documents(archive_id)
+
+        def doc_node(d):
+            return {"name": d["filename"], "kind": "doc",
+                    "ref": d["filename"], "count": d["active_chunks"],
+                    "children": self._doc_sections(d["filename"])}
+
+        if themes:
+            by_name = {d["filename"]: d for d in docs}
+            used = set()
+            branches = []
+            for t in themes:
+                children = []
+                for name in t.get("docs", []):
+                    if name in by_name and name not in used:
+                        used.add(name)
+                        children.append(doc_node(by_name[name]))
+                if children:
+                    branches.append({"name": t.get("theme", "主题"),
+                                     "kind": "theme", "children": children})
+            rest = [doc_node(d) for d in docs if d["filename"] not in used]
+            if rest:
+                branches.append({"name": "其他资料", "kind": "theme",
+                                 "children": rest})
+        else:
+            branches = [{"name": "项目文档", "kind": "branch",
+                         "children": [doc_node(d) for d in docs]}] if docs                 else []
+        marks = [m for m in self.list_marks(archive_id)
+                 if m.get("archive_id") == archive_id]
+        if marks:
+            branches.append({
+                "name": "我的标注", "kind": "branch",
+                "children": [{"name": m["text"][:40], "kind": "mark",
+                              "ref": m["filename"],
+                              "color": m.get("color") or "yellow",
+                              "children": []} for m in marks]})
+        fc = self.flashcard_stats(archive_id)
+        if fc["total"]:
+            branches.append({
+                "name": f"闪卡 {fc['total']} 张（待复习 {fc['due']}）",
+                "kind": "branch", "children": []})
+        return {"name": archive["title"], "kind": "root",
+                "children": branches}
+
+    def save_mindmap(self, archive_id: int, tree: dict) -> None:
+        import json as _json
+        self.conn.execute(
+            "INSERT OR REPLACE INTO mindmaps (archive_id, data, generated_at)"
+            " VALUES (?, ?, ?)",
+            (archive_id, _json.dumps(tree, ensure_ascii=False), _now()))
+        self.conn.commit()
+
+    def load_mindmap(self, archive_id: int) -> dict | None:
+        import json as _json
+        row = self.conn.execute(
+            "SELECT data, generated_at FROM mindmaps WHERE archive_id = ?",
+            (archive_id,)).fetchone()
+        if not row:
+            return None
+        return {"tree": _json.loads(row[0]), "generated_at": row[1]}
+
+    def doc_graph(self, archive_id: int) -> dict:
+        """文档关系图：节点=项目内文档，边=自动共享关键词 + 用户手动联系。"""
         from .keywords import extract_keywords
 
-        facts = [m for m in self.active_facts()
-                 if not (m.key or "").startswith("doc.")]
-        docs = [m for m in self.active_facts()
-                if (m.key or "").startswith("doc.")]
+        docs = self._archive_documents(archive_id)
+        nodes = []
+        kw_by_file = {}
+        for d in docs:
+            chunks = [c for c in self.document_chunks(d["filename"])
+                      if c.status == "active"]
+            text = " ".join(c.content for c in chunks)[:20000]
+            kw_by_file[d["filename"]] = set(extract_keywords(text, 14))
+            nodes.append({"id": d["filename"], "label": d["filename"],
+                          "chunks": d["active_chunks"],
+                          "keywords": sorted(kw_by_file[d["filename"]])[:8]})
+        auto = []
+        for i, a in enumerate(docs):
+            for b in docs[i + 1:]:
+                shared = kw_by_file[a["filename"]] & kw_by_file[b["filename"]]
+                if len(shared) >= 2:
+                    auto.append({
+                        "source": a["filename"], "target": b["filename"],
+                        "kind": "auto", "weight": len(shared),
+                        "label": "共享：" + "/".join(sorted(shared)[:3])})
+        auto.sort(key=lambda e: -e["weight"])
+        user = [dict(r) for r in self.conn.execute(
+            "SELECT * FROM doc_edges WHERE archive_id = ? ORDER BY id",
+            (archive_id,)).fetchall()]
+        edges = auto[:60] + [{
+            "id": e["id"], "source": e["source_file"],
+            "target": e["target_file"], "kind": "user",
+            "label": e["label"] or "手动联系"} for e in user]
+        return {"nodes": nodes, "edges": edges}
+
+    def add_doc_edge(self, archive_id: int, source: str, target: str,
+                     label: str = "") -> dict:
+        if source == target:
+            return {"error": "不能和自己建联系"}
+        cur = self.conn.execute(
+            "INSERT OR REPLACE INTO doc_edges"
+            " (archive_id, source_file, target_file, label, created_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (archive_id, source, target, label.strip(), _now()))
+        self.conn.commit()
+        return {"id": cur.lastrowid}
+
+    def delete_doc_edge(self, edge_id: int) -> bool:
+        cur = self.conn.execute(
+            "DELETE FROM doc_edges WHERE id = ?", (edge_id,))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def list_graphs(self) -> list[dict]:
+        import json as _json
+        rows = self.conn.execute(
+            "SELECT g.archive_id, g.data, g.generated_at, a.title"
+            " FROM graphs g LEFT JOIN archives a ON a.id = g.archive_id"
+            " ORDER BY g.generated_at DESC").fetchall()
+        out = []
+        for archive_id, data, generated_at, title in rows:
+            nodes = _json.loads(data).get("nodes", [])
+            out.append({"archive_id": archive_id,
+                        "title": title or "已删除的对话",
+                        "generated_at": generated_at,
+                        "nodes": len(nodes)})
+        return out
+
+    def delete_graph(self, archive_id: int) -> bool:
+        cur = self.conn.execute(
+            "DELETE FROM graphs WHERE archive_id = ?", (archive_id,))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def graph_data(self, limit: int = 60,
+                   archive_id: int | None = None,
+                   filename: str | None = None) -> dict:
+        """知识图谱：节点=有效记忆/文档，边=同存档/同键前缀/共享关键词。
+        filename 给定时只画这一篇文档内部的知识点图谱。"""
+        from .keywords import extract_keywords
+
+        # 事务/待办不进知识图谱，只放知识与偏好
+        pool = [m for m in self.active_facts() if m.layer != "task"]
+        if archive_id is not None:
+            pool = [m for m in pool if m.archive_id == archive_id]
+        if filename:
+            pool = [m for m in pool if m.source == f"doc:{filename}"]
+            limit = max(limit, 48)
+        facts = [m for m in pool if not (m.key or "").startswith("doc.")]
+        docs = [m for m in pool if (m.key or "").startswith("doc.")]
         # 文档知识点太多时按文档采样，避免图谱被单篇淹没
         sampled, per_doc = [], {}
         for m in docs:
             per_doc.setdefault(m.source, []).append(m)
         for group in per_doc.values():
-            sampled.extend(group[:8])
+            if filename:
+                step = max(1, len(group) // 40)
+                sampled.extend(group[::step][:40])
+            else:
+                sampled.extend(group[:8])
         items = (facts + sampled)[:limit]
         nodes = [{"id": m.id, "label": m.content[:24],
-                  "content": m.content, "key": m.key,
+                  "content": m.content, "key": m.key, "source": m.source,
                   "layer": m.layer, "archive_id": m.archive_id}
                  for m in items]
+        marks = self.list_marks(archive_id)
+        if filename:
+            marks = [m for m in marks if m["filename"] == filename]
+        for mark in marks:
+            nodes.append({"id": f"mark-{mark['id']}",
+                          "label": "📌 " + mark["text"][:20],
+                          "content": mark["text"], "key": None,
+                          "source": "doc:" + mark["filename"],
+                          "layer": "标记", "archive_id": archive_id})
         kw = {m.id: set(extract_keywords(m.content, 5)) for m in items}
         edges = []
         for i, a in enumerate(items):
@@ -408,11 +822,77 @@ class MemoryStore:
                                   "label": "、".join(reasons)})
         return {"nodes": nodes, "edges": edges[:200]}
 
+    def graph_path(self, from_query: str, to_query: str,
+                   archive_id: int | None = None,
+                   max_hops: int = 4) -> dict:
+        """多跳推理：两个概念在知识图谱中的最短关联路径（BFS）。
+
+        节点按查询词子串匹配（取第一个命中），边沿用 graph_data 的
+        同存档/同主题/共享关键词关系。返回路径节点与每跳的关联理由，
+        答辩可讲“多跳关联推理”而非只画图。
+        """
+        from collections import deque
+
+        data = self.graph_data(limit=300, archive_id=archive_id)
+        nodes = {n["id"]: n for n in data["nodes"]}
+
+        def find(q: str):
+            q = (q or "").strip().lower()
+            if not q:
+                return None
+            for n in data["nodes"]:
+                if q in (n["content"] or "").lower() or \
+                        q in (n.get("key") or "").lower():
+                    return n["id"]
+            return None
+
+        start, goal = find(from_query), find(to_query)
+        if start is None or goal is None:
+            return {"found": False,
+                    "error": "没找到对应节点，换个更具体的词试试"}
+        adj: dict = {}
+        for e in data["edges"]:
+            adj.setdefault(e["source"], []).append(
+                (e["target"], e["label"]))
+            adj.setdefault(e["target"], []).append(
+                (e["source"], e["label"]))
+        prev = {start: None}
+        queue = deque([(start, 0)])
+        while queue:
+            cur, hops = queue.popleft()
+            if cur == goal:
+                break
+            if hops >= max_hops:
+                continue
+            for nxt, label in adj.get(cur, []):
+                if nxt not in prev:
+                    prev[nxt] = (cur, label)
+                    queue.append((nxt, hops + 1))
+        if goal not in prev:
+            return {"found": False,
+                    "error": f"{max_hops} 跳内没有关联路径"}
+        path, cur = [], goal
+        while cur is not None:
+            entry = prev[cur]
+            path.append({"node": nodes[cur],
+                         "via": entry[1] if entry else None})
+            cur = entry[0] if entry else None
+        path.reverse()
+        return {"found": True, "hops": len(path) - 1, "path": path}
+
     # ---------- 事务（待办） ----------
     def add_task(self, title: str, due: str | None = None) -> dict:
+        row = self.conn.execute(
+            "SELECT id FROM tasks WHERE title = ? AND due IS ? AND done = 0",
+            (title.strip(), due)).fetchone()
+        if row:
+            return {"id": row[0], "title": title.strip(), "due": due,
+                    "done": 0, "duplicate": True}
+        alarm_at = due if due and ":" in due else None
         cur = self.conn.execute(
-            "INSERT INTO tasks (title, due, created_at) VALUES (?, ?, ?)",
-            (title.strip(), due, _now()))
+            "INSERT INTO tasks (title, due, created_at, alarm_at)"
+            " VALUES (?, ?, ?, ?)",
+            (title.strip(), due, _now(), alarm_at))
         self.conn.commit()
         return {"id": cur.lastrowid, "title": title.strip(), "due": due,
                 "done": 0}
@@ -443,6 +923,22 @@ class MemoryStore:
         row = self.conn.execute(
             "SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         return dict(row)
+
+    def set_task_alarm(self, task_id: int, alarm_at: str | None,
+                       alarm_text: str | None = None) -> bool:
+        cur = self.conn.execute(
+            "UPDATE tasks SET alarm_at = ?, alarm_text = ?,"
+            " alarm = ? WHERE id = ?",
+            (alarm_at, alarm_text, 1 if alarm_at else 0, task_id))
+        self.conn.commit()
+        return cur.rowcount > 0
+
+    def complete_task(self, task_id: int) -> bool:
+        cur = self.conn.execute(
+            "UPDATE tasks SET done = 1, done_at = ? WHERE id = ?",
+            (_now(), task_id))
+        self.conn.commit()
+        return cur.rowcount > 0
 
     def toggle_task(self, task_id: int) -> bool:
         row = self.conn.execute(
@@ -636,6 +1132,9 @@ class MemoryStore:
         self.conn.execute(
             "UPDATE decks SET name = ? WHERE name = ?",
             (new_name, filename))
+        self.conn.execute(
+            "UPDATE marks SET filename = ? WHERE filename = ?",
+            (new_name, filename))
         self.conn.commit()
         return True
 
@@ -672,6 +1171,8 @@ class MemoryStore:
         groups = []
         for a in self.list_archives():
             stats = self.flashcard_stats(a["id"])
+            if stats["total"] == 0:
+                continue  # 没生成过闪卡的对话不显示闪卡库
             groups.append({"archive_id": a["id"], "title": a["title"],
                            **stats})
         unfiled_total = self.conn.execute(
@@ -719,6 +1220,16 @@ class MemoryStore:
             chunks = self.document_chunks(d["filename"])
             d["summary"] = (chunks[0].content[:120] if chunks else "")
             d["active_chunks"] = sum(1 for c in chunks if c.status == "active")
+            if not d.get("archive_id"):
+                # 旧数据没登记所属对话，从知识点反推。
+                d["archive_id"] = next(
+                    (c.archive_id for c in chunks if c.archive_id), None)
+            d["archive_title"] = None
+            if d.get("archive_id"):
+                row = self.conn.execute(
+                    "SELECT title FROM archives WHERE id = ?",
+                    (d["archive_id"],)).fetchone()
+                d["archive_title"] = row[0] if row else None
             docs.append(d)
         return docs
 
@@ -781,11 +1292,16 @@ class MemoryStore:
             version = (row[0] or 0) + 1
         else:
             version = 1
+        importance = {"preference": 0.8, "task": 0.7,
+                      "knowledge": 0.5, "session": 0.3}.get(layer, 0.5)
+        if (key or "").startswith("doc."):
+            importance = 0.4
         cur = self.conn.execute(
             "INSERT INTO memories (layer, content, source, version, created_at,"
-            " valid_from, key, archive_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            " valid_from, key, archive_id, importance)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (layer, content, source, version, _now(), _now(), key,
-             self.archive_id),
+             self.archive_id, importance),
         )
         new_id = cur.lastrowid
         if old is not None:
@@ -835,7 +1351,11 @@ class MemoryStore:
 
     def search(self, query: str, layer: str | None = None,
                limit: int = 10) -> list[MemoryItem]:
-        """混合检索：关键词 + n-gram TF-IDF 语义，只查 active。"""
+        """三路融合检索：向量语义 + n-gram/关键词 + 重要性×新鲜度。
+
+        向量路需配置 embedding（见 embeddings.py），未配置自动跳过。
+        命中会强化记忆（access_count+1），长期未用自然沉底。
+        """
         if not (query or "").strip():
             raise ValueError("query 不能为空")
         from .retrieval import hybrid_rank
@@ -843,7 +1363,166 @@ class MemoryStore:
         items = self.active_facts()
         if layer:
             items = [m for m in items if m.layer == layer]
-        return hybrid_rank(query, items, limit=limit)
+        ranked = hybrid_rank(query, items, limit=max(limit * 3, 30))
+        scores = {m.id: 1.0 - i / max(len(ranked), 1)
+                  for i, m in enumerate(ranked)}
+        # 向量路
+        try:
+            from .embeddings import cosine, embed_texts, unpack
+            qvec = embed_texts([query])
+            if qvec:
+                rows = self.conn.execute(
+                    "SELECT memory_id, vector FROM embeddings").fetchall()
+                by_id = {m.id: m for m in items}
+                for mid, blob in rows:
+                    if mid in by_id:
+                        sim = cosine(qvec[0], unpack(blob))
+                        if sim > 0.35:
+                            scores[mid] = scores.get(mid, 0) + sim * 1.5
+        except Exception:  # noqa: BLE001 - 向量失败不拖垮检索
+            pass
+        by_id = {m.id: m for m in items}
+        now = _now_dt()
+        final = []
+        for mid, base in scores.items():
+            m = by_id[mid]
+            age_days = max((now - _parse_dt(m.created_at)).days, 0)
+            freshness = 0.5 ** (age_days / 180)  # 半衰期 180 天
+            boost = (0.75 + 0.5 * (m.importance or 0.5)
+                     + min(m.access_count or 0, 10) * 0.02)
+            final.append((base * boost * (0.7 + 0.3 * freshness), m))
+        final.sort(key=lambda x: -x[0])
+        hits = [m for _, m in final[:limit]]
+        if hits:
+            self.conn.executemany(
+                "UPDATE memories SET access_count = access_count + 1,"
+                " last_accessed = ? WHERE id = ?",
+                [(_now(), m.id) for m in hits])
+            self.conn.commit()
+        return hits
+
+    # ---------- 向量与整理 ----------
+    def embedding_status(self) -> dict:
+        total = self.conn.execute(
+            "SELECT COUNT(*) FROM memories WHERE status='active'"
+        ).fetchone()[0]
+        done = self.conn.execute(
+            "SELECT COUNT(*) FROM embeddings e JOIN memories m"
+            " ON e.memory_id = m.id WHERE m.status='active'").fetchone()[0]
+        return {"active": total, "embedded": done}
+
+    def backfill_embeddings(self, batch: int = 32) -> dict:
+        from .embeddings import embed_config, embed_texts, pack
+        cfg = embed_config()
+        if not cfg:
+            return {"error": "未配置 embedding：先切换到硅基流动预设并填 Key，"
+                             "或在 .env 设 EMBED_API_KEY"}
+        rows = self.conn.execute(
+            "SELECT m.id, m.content FROM memories m"
+            " LEFT JOIN embeddings e ON e.memory_id = m.id"
+            " WHERE m.status='active' AND e.memory_id IS NULL").fetchall()
+        done = 0
+        for i in range(0, len(rows), batch):
+            chunk = rows[i:i + batch]
+            vecs = embed_texts([r[1][:2000] for r in chunk])
+            if not vecs:
+                break
+            self.conn.executemany(
+                "INSERT OR REPLACE INTO embeddings"
+                " (memory_id, vector, model, created_at) VALUES (?, ?, ?, ?)",
+                [(r[0], pack(v), cfg[2], _now())
+                 for r, v in zip(chunk, vecs)])
+            self.conn.commit()
+            done += len(chunk)
+        return {"embedded": done, **self.embedding_status()}
+
+    def clean_repeated_prefixes(self) -> dict:
+        """同文档块共享的页眉前缀（如【65 1.89…】）自动剥掉；
+        内容完全相同的条目自动合并（保留最早一条）。"""
+        from collections import defaultdict
+        by_source: dict = defaultdict(list)
+        for m in self.active_facts():
+            if (m.key or "").startswith("doc."):
+                by_source[m.source].append(m)
+        cleaned = 0
+        for items in by_source.values():
+            if len(items) < 3:
+                continue
+            prefix = items[0].content
+            for m in items[1:]:
+                i = 0
+                while (i < min(len(prefix), len(m.content))
+                       and prefix[i] == m.content[i]):
+                    i += 1
+                prefix = prefix[:i]
+                if len(prefix) < 8:
+                    break
+            if len(prefix) >= 8:
+                for m in items:
+                    new = m.content[len(prefix):].lstrip()
+                    if new and new != m.content:
+                        self.conn.execute(
+                            "UPDATE memories SET content = ? WHERE id = ?",
+                            (new, m.id))
+                        cleaned += 1
+        seen: dict = {}
+        merged = 0
+        for m in self.active_facts():
+            norm = "".join(m.content.split())
+            if norm in seen:
+                self.conn.execute(
+                    "UPDATE memories SET status = 'superseded',"
+                    " superseded_by = ?, valid_to = ? WHERE id = ?",
+                    (seen[norm], _now(), m.id))
+                merged += 1
+            else:
+                seen[norm] = m.id
+        self.conn.commit()
+        return {"cleaned": cleaned, "merged": merged}
+
+    def consolidation_groups(self, threshold: float = 0.72) -> list[list]:
+        """找可合并的近似重复记忆组（同层、字符集重叠高、非文档块）。"""
+        items = [m for m in self.active_facts()
+                 if not (m.key or "").startswith("doc.")]
+        used, groups = set(), []
+        for i, a in enumerate(items):
+            if a.id in used:
+                continue
+            group = [a]
+            sa = set(a.content)
+            for b in items[i + 1:]:
+                if b.id in used or b.layer != a.layer:
+                    continue
+                sb = set(b.content)
+                overlap = len(sa & sb) / max(len(sa | sb), 1)
+                if overlap >= threshold and a.content != b.content:
+                    group.append(b)
+            if len(group) > 1:
+                groups.append(group)
+                used.update(m.id for m in group)
+        return groups
+
+    def apply_consolidation(self, merged_texts: list[tuple]) -> dict:
+        """merged_texts: [(group_ids, merged_content)]，合并版替代整组。"""
+        merged = 0
+        for ids, text in merged_texts:
+            first = self.get(ids[0])
+            if not first or not text.strip():
+                continue
+            self.archive_id = first.archive_id
+            decision = self.save_fact(text.strip(), layer=first.layer,
+                                      source="consolidation",
+                                      key=first.key)
+            new_id = decision["item"].id
+            for mid in ids:
+                if mid != new_id:
+                    self.conn.execute(
+                        "UPDATE memories SET status='superseded',"
+                        " superseded_by=?, valid_to=? WHERE id=? AND"
+                        " status='active'", (new_id, _now(), mid))
+            self.conn.commit()
+            merged += 1
+        return {"merged_groups": merged}
 
     def log_event(self, type: str, payload: dict, session_id: str | None = None) -> int:
         import json

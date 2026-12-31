@@ -20,11 +20,25 @@ def _ngrams(text: str) -> Counter:
     return grams
 
 
+_ngram_cache: dict = {}
+
+
+def _cached_ngrams(item) -> Counter:
+    key = (item.id, len(item.content), hash(item.content))
+    hit = _ngram_cache.get(key)
+    if hit is None:
+        if len(_ngram_cache) > 30000:
+            _ngram_cache.clear()
+        hit = _ngrams(item.content)
+        _ngram_cache[key] = hit
+    return hit
+
+
 def hybrid_rank(query: str, items: list, limit: int = 8) -> list:
     """items 需有 .content。返回按融合分排序的 items。"""
     if not items:
         return []
-    docs = [_ngrams(m.content) for m in items]
+    docs = [_cached_ngrams(m) for m in items]
     df = Counter()
     for d in docs:
         df.update(d.keys())

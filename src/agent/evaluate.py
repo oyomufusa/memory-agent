@@ -36,7 +36,12 @@ def load_scenarios(path: str = "evals/scenarios.json",
 
 def check_answer(answer: str, scenario: dict) -> dict:
     answer = _normalize(answer)
-    correct = any(_normalize(w) in answer for w in scenario["expect"])
+    if scenario.get("expect_all"):
+        correct = all(_normalize(w) in answer
+                      for w in scenario["expect_all"])
+    else:
+        correct = any(_normalize(w) in answer
+                      for w in scenario["expect"])
     stale_hit = [w for w in scenario["stale"] if _normalize(w) in answer]
     marked = any(m in answer for m in INVALIDATION_MARKERS)
     stale_reported = bool(stale_hit) and not marked
@@ -44,9 +49,11 @@ def check_answer(answer: str, scenario: dict) -> dict:
             "passed": correct and not stale_reported}
 
 
-def run_scenario(model, scenario: dict, adjudication: bool = True) -> dict:
+def run_scenario(model, scenario: dict, adjudication: bool = True,
+                 mask_timestamps: bool = False) -> dict:
     """一条场景一个全新内存库，避免场景间互相污染。"""
-    store = MemoryStore(":memory:", adjudication=adjudication)
+    store = MemoryStore(":memory:", adjudication=adjudication,
+                        mask_timestamps=mask_timestamps)
     try:
         for turn in scenario["turns"]:
             run_agent(model, store, turn)
@@ -59,8 +66,31 @@ def run_scenario(model, scenario: dict, adjudication: bool = True) -> dict:
         store.close()
 
 
-def run_eval(model, scenarios: list[dict], adjudication: bool = True) -> dict:
-    details = [run_scenario(model, s, adjudication) for s in scenarios]
+def run_eval(model, scenarios: list[dict], adjudication: bool = True,
+             mask_timestamps: bool = False, runs: int = 1) -> dict:
+    """runs>1 时整集重复跑，汇总均值±范围（论文级数字用 3 次）。"""
+    if runs > 1:
+        per_run = [run_eval(model, scenarios, adjudication,
+                            mask_timestamps, runs=1)
+                   for _ in range(runs)]
+        accs = [r["accuracy"] for r in per_run]
+        stales = [r["stale_rate"] for r in per_run]
+        return {
+            "adjudication": adjudication, "runs": runs,
+            "total": per_run[0]["total"],
+            "accuracy": round(sum(accs) / runs, 3),
+            "accuracy_range": [min(accs), max(accs)],
+            "stale_rate": round(sum(stales) / runs, 3),
+            "stale_range": [min(stales), max(stales)],
+            "passed": per_run[-1]["passed"],
+            "stale_reported": per_run[-1]["stale_reported"],
+            "details": per_run[-1]["details"],
+            "per_run": [{k: r[k] for k in
+                         ("accuracy", "stale_rate", "passed", "total")}
+                        for r in per_run],
+        }
+    details = [run_scenario(model, s, adjudication, mask_timestamps)
+               for s in scenarios]
     total = len(details)
     passed = sum(d["passed"] for d in details)
     stale = sum(d["stale_reported"] for d in details)

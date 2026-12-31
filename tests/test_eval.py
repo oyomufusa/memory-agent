@@ -110,3 +110,28 @@ class EvalRunnerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EvalV2Test(unittest.TestCase):
+    def test_expect_all_requires_every_part(self):
+        scenario = {"expect": ["四点"], "expect_all": ["四点", "图书馆"],
+                    "stale": ["三点"]}
+        self.assertFalse(check_answer("下午四点见。", scenario)["passed"])
+        self.assertTrue(
+            check_answer("下午四点在图书馆见。", scenario)["passed"])
+
+    def test_mask_timestamps_hides_version_and_created_at(self):
+        from agent.tools import execute_tool
+        store = MemoryStore(":memory:", mask_timestamps=True)
+        self.addCleanup(store.close)
+        store.save_fact("用户明年3月考六级", layer="task",
+                        key="exam.cet6.date")
+        result = execute_tool(store, "search_knowledge",
+                              {"query": "六级"})
+        self.assertTrue(result["results"])
+        self.assertNotIn("created_at", result["results"][0])
+        self.assertNotIn("version", result["results"][0])
+
+    def test_v2_scenarios_load_twenty(self):
+        scenarios = load_scenarios(path="evals/scenarios-v2.json")
+        self.assertEqual(len(scenarios), 20)

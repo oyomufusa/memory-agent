@@ -22,7 +22,7 @@ jobs:
           pyinstaller --onefile --windowed --name memory-agent
           --paths src
           --add-data "src/agent/static;agent/static"
-          --collect-submodules uvicorn
+          --collect-submodules uvicorn --collect-all webview
           launcher.pyw
       - name: Upload exe
         uses: actions/upload-artifact@v4

@@ -7,7 +7,11 @@ import time
 import traceback
 import webbrowser
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+# 打包成 exe 后 __file__ 在临时解压目录，数据/.env 必须落在 exe 旁边
+if getattr(sys, "frozen", False):
+    ROOT = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    ROOT = os.path.dirname(os.path.abspath(__file__))
 os.chdir(ROOT)
 sys.path.insert(0, os.path.join(ROOT, "src"))
 URL = "http://127.0.0.1:8000"

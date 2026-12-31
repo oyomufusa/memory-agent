@@ -3,6 +3,11 @@ data/
 __pycache__/
 *.pyc
 .venv/
-.idea/
-shots/
+.ruff_cache/
 launcher.log
+dist/
+build/
+*.spec
+docs/task-book-draft.md
+test_*.py
+selftest*.js.txt

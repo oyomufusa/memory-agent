@@ -1,0 +1,31 @@
+name: Build Windows exe
+
+# 手动触发，或推 v* 标签时自动打包；产物在 Actions 运行页的 Artifacts 里下载
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: pip install -r requirements.txt pyinstaller
+      - name: Build onefile exe
+        shell: pwsh
+        run: >
+          pyinstaller --onefile --windowed --name memory-agent
+          --paths src
+          --add-data "src/agent/static;agent/static"
+          --collect-submodules uvicorn
+          launcher.pyw
+      - name: Upload exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: memory-agent-windows
+          path: dist/memory-agent.exe

@@ -53,10 +53,14 @@ def hybrid_rank(query: str, items: list, limit: int = 8) -> list:
     tokens = [t for t in re.split(r"[\s，。？！、]+", query) if t]
     scored = []
     for item, doc in zip(items, docs):
+        kw = sum(1 for t in tokens if t in item.content)
+        # 与查询无共同 n-gram 且无关键词命中时余弦必为 0，
+        # 跳过向量构造（文档多时这是主要开销）
+        if not kw and qv.keys().isdisjoint(doc):
+            continue
         dv = vec(doc)
         dnorm = math.sqrt(sum(v * v for v in dv.values())) or 1.0
         cosine = sum(qv[g] * dv.get(g, 0) for g in qv) / (qnorm * dnorm)
-        kw = sum(1 for t in tokens if t in item.content)
         score = cosine + 0.3 * kw
         if score > 0.12:
             scored.append((score, item.id, item))

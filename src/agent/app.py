@@ -1094,7 +1094,8 @@ class MarkRequest(BaseModel):
 def add_mark(req: MarkRequest) -> dict:
     store = get_store()
     try:
-        return store.add_mark(req.filename, req.text, req.archive_id, req.color, page=req.page, rects=req.rects)
+        return store.add_mark(req.filename, req.text, req.archive_id,
+                              req.color, page=req.page, rects=req.rects)
     finally:
         store.close()
 

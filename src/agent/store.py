@@ -105,6 +105,15 @@ class MemoryStore:
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_memories_key ON memories(key, status)"
         )
+        for idx, cols in (("idx_memories_status", "status, layer"),
+                          ("idx_memories_archive", "archive_id, status"),
+                          ("idx_memories_source", "source, status")):
+            try:
+                self.conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS {idx} "
+                    f"ON memories({cols})")
+            except Exception:  # noqa: BLE001 - 旧库缺列时跳过
+                pass
         # 事件存档：用户消息、工具调用/结果、回答、记忆决策按序落盘，
         # 是策略回放与评测复现的输入。只追加，不修改。
         self.conn.execute(

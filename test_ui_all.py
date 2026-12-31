@@ -302,6 +302,16 @@ try:
         # 底部组件固定：侧栏底部 + 输入框不滚动就能看到
         page.evaluate("applyUiZoom(1.15); showPage('chat')")
         page.wait_for_timeout(800)
+        # 图谱多跳推理查询框
+        page.evaluate("showPage('graph')")
+        page.wait_for_timeout(600)
+        page.fill("#path-from", "InternVideo")
+        page.fill("#path-to", "video")
+        page.click("text=查关联路径")
+        page.wait_for_timeout(1200)
+        check("图谱多跳推理有结果",
+              len(page.inner_text("#path-result")) > 0,
+              page.inner_text("#path-result"))
         check("底部组件贴底可见", page.evaluate("""() => {
           const nav = document.querySelector('#dark-toggle')
             .getBoundingClientRect();

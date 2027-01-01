@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="manifest" href="/manifest.json">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#faf9f7">
 <link rel="stylesheet" href="/pdf_viewer.css">
 <title>知识管理智能体</title>
 <style>
@@ -303,7 +303,7 @@
   .deck-card .due-lbl { color: #999; font-size: 13px; margin: 4px 0 14px; }
   .bar { height: 6px; background: #f0f0ee; border-radius: 3px; overflow: hidden; }
   .bar > div { height: 100%; background: #111; border-radius: 3px; }
-  .deck-actions { display: flex; gap: 4px; margin-top: 14px; opacity: 0;
+  .deck-actions { display: flex; gap: 4px; margin-top: 14px; opacity: 1;
     transition: opacity .15s; }
   .deck-card:hover .deck-actions { opacity: 1; }
   .deck-actions button { border: 0; background: #f6f6f4; border-radius: 8px;
@@ -394,18 +394,293 @@
     cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
   .page-head h1, .page-head .btn { white-space: nowrap; flex-shrink: 0; }
   .page-head .sel { min-width: 0; }
+  /* ===== A 档改造：设计令牌层（2027-01-01，docs/ui-redesign-options.md）=====
+     暖白底 + 陶土橙点缀、4px 间距刻度、六档字阶、圆角五档、阴影只给浮层。
+     这一层在样式表末尾覆盖旧散写值；深色模式只换令牌值。 */
+  @font-face { font-family: "Inter"; src: url("/InterVariable.woff2") format("woff2");
+    font-weight: 100 900; font-style: normal; font-display: swap; }
+  :root {
+    --bg: #faf9f7; --surface: #ffffff; --surface-2: #f3f1ee;
+    --border: #e7e3dc; --border-strong: #d8d2c8;
+    --text: #23211e; --text-2: #6f6a61; --text-3: #a39c90;
+    --accent: #c96442; --accent-hover: #b5563a; --accent-soft: #f7e8e1;
+    --danger: #c0392b; --success: #2e7d4f; --info: #2f6fb2;
+    --r-sm: 8px; --r-md: 10px; --r-lg: 14px; --r-xl: 16px; --r-pill: 999px;
+    --shadow-float: 0 8px 28px rgb(35 33 30 / .12), 0 2px 6px rgb(35 33 30 / .06);
+    --shadow-card: 0 1px 2px rgb(35 33 30 / .04);
+    --font: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+      system-ui, sans-serif;
+  }
+  body.dark {
+    --bg: #1f1e1c; --surface: #2a2926; --surface-2: #33312d;
+    --border: #3a3833; --border-strong: #4a4741;
+    --text: #ece9e3; --text-2: #a8a29a; --text-3: #7d776c;
+    --accent: #d97757; --accent-hover: #e08a6d; --accent-soft: #43302a;
+    --shadow-float: 0 8px 28px rgb(0 0 0 / .45), 0 2px 6px rgb(0 0 0 / .3);
+    --shadow-card: none;
+  }
+  body { font-family: var(--font); background: var(--bg); color: var(--text);
+    font-size: 14px; line-height: 1.6; font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased; }
+  .ic { flex-shrink: 0; vertical-align: -3px; }
+  button, input, select, textarea { font-family: inherit; }
+  ::selection { background: var(--accent-soft); }
+  /* 图谱：画布左 + 节点详情右侧栏（2027-01-01 用户要求） */
+
+  /* 全站统一返回按钮（2027-01-01）：二级页左上角，图标+文字 */
+  .back-btn { display: inline-flex; align-items: center; gap: 6px;
+    background: var(--surface); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: var(--r-md);
+    padding: 6px 14px 6px 10px; font-size: 13px; cursor: pointer;
+    font-family: inherit; }
+  .back-btn:hover { background: var(--surface-2); }
+  .graph-layout { display: flex; align-items: stretch; }
+  .graph-canvas { flex: 1 1 auto; min-width: 0; }
+  .graph-canvas svg { display: block; }
+  .graph-side { flex: 0 0 340px; width: 340px; box-sizing: border-box;
+    border-left: 1px solid var(--border); padding: 16px 18px;
+    font-size: 14px; line-height: 1.7; color: var(--text-2);
+    overflow-y: auto; max-height: 560px; overflow-wrap: break-word; }
+  .graph-side b { color: var(--text); }
+  @media (max-width: 900px) {
+    .graph-layout { flex-direction: column; }
+    .graph-side { flex: none; width: auto; max-height: none;
+      border-left: 0; border-top: 1px solid var(--border); }
+  }
+
+  :focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-soft);
+    border-color: var(--accent) !important; }
+
+  /* 侧栏 */
+  #nav { background: var(--surface-2); border-right: 1px solid var(--border);
+    padding: 20px 12px 16px; }
+  body.dark #nav { background: #242320; }
+  #nav .logo { font-size: 15px; letter-spacing: -.01em; padding: 4px 12px 20px; }
+  #nav .logo small { color: var(--text-3); font-size: 12px; margin-top: 4px; }
+  #nav button.item { display: flex; align-items: center; gap: 10px;
+    color: var(--text); padding: 8px 12px; min-height: 36px;
+    border-radius: var(--r-sm); font-size: 14px; transition: background .12s; }
+  #nav button.item .ic { color: var(--text-2); }
+  #nav button.item:hover { background: rgb(35 33 30 / .05); }
+  body.dark #nav button.item:hover { background: rgb(255 255 255 / .06); }
+  #nav button.item.active { background: var(--surface); font-weight: 600;
+    box-shadow: var(--shadow-card); }
+  #nav button.item.active .ic { color: var(--accent); }
+  #nav .section { color: var(--text-3); font-size: 12px; padding: 20px 12px 8px;
+    letter-spacing: .04em; }
+  #archive-search { background: var(--surface); border: 1px solid var(--border) !important;
+    border-radius: var(--r-sm) !important; color: var(--text); }
+  #archive-search::placeholder { color: var(--text-3); }
+  .nav-archive { color: var(--text-2); border-radius: var(--r-sm); padding: 8px 12px; }
+  .nav-archive:hover { background: rgb(35 33 30 / .05); }
+  .nav-archive.active { background: var(--surface); color: var(--text);
+    box-shadow: var(--shadow-card); }
+  .nav-archive .act { color: var(--text-3); display: none; align-items: center; }
+  .nav-archive:hover .act { display: inline-flex; }
+  .nav-archive .act:hover { color: var(--accent); }
+  #due-badge:not(:empty) { background: var(--accent); color: #fff;
+    border-radius: var(--r-pill); padding: 0 8px; font-size: 12px;
+    margin-left: auto; line-height: 20px; }
+
+  /* 通用排版与组件 */
+  .wrap { padding: 40px 24px; }
+  h2 { font-size: 20px; line-height: 1.3; letter-spacing: -.01em; margin-bottom: 20px; }
+  .meta { color: var(--text-2); font-size: 12px; line-height: 1.5; }
+  .card { background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-lg); padding: 20px; box-shadow: var(--shadow-card); }
+  .card.click, .line.click { transition: border-color .12s, background .12s; }
+  .card.click:hover, .line.click:hover { border-color: var(--border-strong);
+    background: var(--surface); }
+  .grid { gap: 16px; }
+  .tag { background: var(--surface-2); color: var(--text-2);
+    border-radius: var(--r-pill); padding: 2px 10px; font-size: 12px;
+    display: inline-flex; align-items: center; gap: 4px; }
+  .tag.dark { background: var(--text); color: var(--bg); }
+  .btn { background: var(--accent); color: #fff; border: 1px solid var(--accent);
+    border-radius: var(--r-md); padding: 9px 16px; font-size: 14px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 8px; justify-content: center;
+    transition: background .12s, border-color .12s; }
+  .btn:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn.ghost { background: var(--surface); color: var(--text);
+    border: 1px solid var(--border-strong); }
+  .btn.ghost:hover { background: var(--surface-2); border-color: var(--border-strong); }
+  .ghostbtn { background: var(--surface); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: var(--r-md);
+    padding: 8px 14px; font-size: 13px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 8px; transition: background .12s; }
+  .ghostbtn:hover { background: var(--surface-2); }
+  .icon-btn { background: var(--surface); color: var(--text-2);
+    border: 1px solid var(--border); border-radius: var(--r-sm);
+    padding: 6px 10px; font-size: 13px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px; transition: all .12s; }
+  .icon-btn:hover { color: var(--text); border-color: var(--border-strong); }
+  input[type="text"], input[type="password"], input[type="date"],
+  input[type="datetime-local"], .toolbar input, .sel, #preset, .edit-box {
+    background: var(--surface); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: var(--r-md); }
+  .toolbar input { padding: 10px 14px; font-size: 14px; }
+  .toolbar input::placeholder, textarea::placeholder { color: var(--text-3); }
+  .sel { padding: 9px 12px; font-size: 14px; }
+  .opt-chip { border: 1px solid var(--border-strong); color: var(--text-2);
+    background: var(--surface); border-radius: var(--r-pill); padding: 6px 14px; }
+  .opt-chip:hover { border-color: var(--text-3); }
+  .opt-chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .empty { color: var(--text-3); padding: 56px 0; font-size: 14px; }
+
+  /* 首页 */
+  .hero h1 { font-size: 28px; font-weight: 600; letter-spacing: -.01em;
+    margin-bottom: 32px; }
+  .composer { background: var(--surface); border: 1px solid var(--border);
+    border-radius: 20px; box-shadow: var(--shadow-float);
+    padding: 16px 16px 12px; transition: border-color .12s, box-shadow .12s; }
+  .composer:focus-within { border-color: var(--border-strong); }
+  .composer textarea { background: transparent; color: var(--text);
+    font-size: 15px; line-height: 1.6; }
+  .plus { border: 1px solid var(--border); background: var(--surface);
+    color: var(--text-2); width: 36px; height: 36px; }
+  .plus:hover { background: var(--surface-2); color: var(--text); }
+  .send { background: var(--accent); width: 36px; height: 36px;
+    display: flex; align-items: center; justify-content: center;
+    transition: background .12s, opacity .12s; }
+  .send:hover { background: var(--accent-hover); }
+  .stats, .two { gap: 16px; }
+  .stats .num { font-size: 28px; font-weight: 650; letter-spacing: -.01em; }
+  .stats h3, .two h3 { color: var(--text-2); font-size: 13px; font-weight: 500; }
+  .line { border-bottom: 1px solid var(--border); padding: 8px 0; font-size: 14px; }
+
+  /* 对话 */
+  #chat-title { font-size: 15px; letter-spacing: -.01em; }
+  .msg { font-size: 15px; line-height: 1.7; margin-bottom: 24px; }
+  .msg.user .bubble { background: var(--surface-2); color: var(--text);
+    border-radius: 18px; padding: 10px 16px; }
+  .msg .trace { color: var(--text-3); font-size: 12px; }
+  .thinking { color: var(--text-2); }
+  .bubble pre { background: var(--surface-2); border-radius: var(--r-md); }
+  .bubble code { background: var(--surface-2); }
+  .code-copy { background: var(--surface); color: var(--text-2);
+    border: 1px solid var(--border); border-radius: var(--r-sm); }
+  .cmd-menu { background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-lg); box-shadow: var(--shadow-float); }
+  .cmd-item { border-radius: var(--r-sm); }
+  .cmd-item.sel, .cmd-item:hover { background: var(--surface-2); }
+  .cmd-item .d { color: var(--text-3); }
+  .attach-chip { background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: var(--r-md); color: var(--text); }
+  .translation { background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: var(--r-lg); }
+
+  /* 文档库 / 阅读器 */
+  .doc-group-head .gname { font-size: 15px; font-weight: 600; }
+  .doc-group-head .gline { border-top: 1px solid var(--border); }
+  .doc-card .t { font-size: 15px; }
+  .doc-card .s { color: var(--text-2); font-size: 13px; line-height: 1.6; }
+  .reader { background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: var(--r-xl); }
+  .reader-bar, .reader-outline, .reader-notes { background: var(--surface);
+    border-color: var(--border); }
+  .reader-bar input { border: 1px solid var(--border-strong);
+    border-radius: var(--r-sm); background: var(--surface); color: var(--text); }
+  .reader-side-title { color: var(--text-3); }
+  .outline-item { color: var(--text-2); border-radius: var(--r-sm); }
+  .outline-item:hover { background: var(--surface-2); }
+  .note-item:hover { background: var(--surface-2); }
+  .note-item .txt { color: var(--text-2); }
+  #sel-popup { background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-xl); box-shadow: var(--shadow-float); }
+  #sel-popup .tabs { background: var(--surface-2); border-radius: var(--r-md); }
+  #sel-popup .tabs button { color: var(--text-2); border-radius: var(--r-sm);
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  #sel-popup .tabs button.active { background: var(--surface); color: var(--text);
+    box-shadow: var(--shadow-card); }
+  #sel-popup .actions button { border: 1px solid var(--border);
+    background: var(--surface); color: var(--text); border-radius: var(--r-md);
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  #sel-popup .actions button:hover { background: var(--surface-2); }
+  #sel-translation { background: var(--surface-2); color: var(--text); }
+  #mark-menu { background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-md); box-shadow: var(--shadow-float); }
+  #mark-menu button { color: var(--danger); border-radius: var(--r-sm);
+    display: inline-flex; align-items: center; gap: 6px; }
+  #sel-translate, #sel-mark { background: var(--text); color: var(--bg);
+    box-shadow: var(--shadow-float); }
+
+  /* 图谱 / 脑图 / 闪卡 / 统计 */
+  .mm-label { border: 1px solid var(--border-strong); background: var(--surface);
+    color: var(--text); }
+  .mm-label:hover { border-color: var(--accent); }
+  .mm-label.root { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .mm-label.theme, .mm-label.branch { background: var(--surface-2); }
+  .mm-label.doc { border-color: var(--border-strong); background: var(--accent-soft); }
+  .mm-children { border-left-color: var(--border); }
+  .mm-children > .mm-node::before { border-top-color: var(--border); }
+  .stat-card { background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-lg); box-shadow: var(--shadow-card); padding: 20px; }
+  .stat-card .num { font-weight: 650; letter-spacing: -.01em; }
+  .stat-card .lbl { color: var(--text-2); }
+  .segmented { background: var(--surface-2); border-radius: var(--r-md); }
+  .seg { color: var(--text-2); border-radius: var(--r-sm); }
+  .seg.active { background: var(--surface); color: var(--text);
+    box-shadow: var(--shadow-card); }
+  .deck-card { background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-lg); box-shadow: var(--shadow-card); }
+  .deck-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-card); }
+  .deck-card .due-lbl { color: var(--text-2); }
+  .bar { background: var(--surface-2); }
+  .bar > div { background: var(--accent); }
+  .deck-actions button { background: var(--surface-2); color: var(--text-2);
+    border-radius: var(--r-sm); display: inline-flex; align-items: center; gap: 4px; }
+  .deck-actions button:hover { background: var(--accent-soft); color: var(--accent); }
+  .flashcard { background: var(--surface); border: 1px solid var(--border);
+    border-radius: 20px; box-shadow: var(--shadow-card); }
+  .rate-row button { border: 1px solid var(--border-strong);
+    background: var(--surface); color: var(--text); border-radius: var(--r-lg);
+    transition: background .12s, border-color .12s; }
+  .rate-row button:hover { background: var(--accent-soft);
+    border-color: var(--accent); }
+  .rate-row small { color: var(--text-3); }
+  section.block h3 { font-size: 15px; font-weight: 600; }
+  .md-table th, .md-table td { border-color: var(--border); }
+  .md-table th { background: var(--surface-2); }
+  .event { border-bottom-color: var(--border); color: var(--text-2); }
+  .mermaid-box { background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-lg); }
+  .composer.dragover { border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft); background: var(--surface); }
+  /* 深色模式旧逐条覆盖收敛到令牌（保留阅读器等特殊面） */
+  body.dark .card, body.dark .composer, body.dark .deck-card,
+  body.dark .flashcard, body.dark .stat-card { background: var(--surface);
+    border-color: var(--border); color: var(--text); }
+  body.dark textarea, body.dark input, body.dark select {
+    background: var(--surface); color: var(--text); border-color: var(--border-strong); }
+  body.dark .composer textarea { background: transparent; }
+  body.dark .msg.user .bubble { background: var(--surface-2); }
+  body.dark .reader, body.dark .reader-bar, body.dark .reader-outline,
+  body.dark .reader-notes, body.dark #sel-popup { background: var(--surface);
+    border-color: var(--border); color: var(--text); }
+  body.dark .reader-sheet { background: #f5f2ec; color: #23211e; }
+  body.dark .mm-label { background: var(--surface); border-color: var(--border-strong);
+    color: var(--text); }
+  body.dark .mm-label.root { background: var(--accent); color: #fff; }
+  body.dark .mm-label.theme, body.dark .mm-label.branch { background: var(--surface-2); }
+  body.dark .mm-label.doc { background: var(--accent-soft); }
+.mark-thumb{display:block;width:100%;max-height:120px;object-fit:contain;background:var(--surface-2,#f3f1ec);border:1px solid var(--border);border-radius:8px;margin-bottom:6px}
+.crop-box{position:absolute;border:2px dashed #c96442;background:rgba(201,100,66,.12);z-index:50;pointer-events:none}
+body.crop-mode .pdfViewer .page{cursor:crosshair}
+body.crop-mode .pdfViewer .textLayer{pointer-events:none}
+#reader-crop.active{background:#c96442;color:#fff}
+.crop-preview img{max-width:100%;border:1px solid var(--border);border-radius:10px}
 </style>
 </head>
 <body>
 <nav id="nav">
   <div class="logo">知识管理智能体<small>资料存档 · 记忆卡片</small></div>
-  <button class="item" id="new-archive">＋ 新建存档</button>
-  <button class="item active" data-page="home">首页</button>
-  <button class="item" data-page="docs">文档库</button>
-  <button class="item" data-page="project">项目</button>
-  <button class="item" data-page="tasks">事务</button>
-  <button class="item" data-page="graph">图谱</button>
-  <button class="item" data-page="review">复习 <span id="due-badge"></span></button>
+  <button class="item" id="new-archive"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>新建存档</button>
+  <button class="item active" data-page="home"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>首页</button>
+  <button class="item" data-page="docs"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>文档库</button>
+  <button class="item" data-page="project"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>项目</button>
+  <button class="item" data-page="tasks"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l2 2 4-4"/><path d="M3 7l2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>事务</button>
+  <button class="item" data-page="graph"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/><path d="M12 8v4"/><path d="M5 16v-2a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v2"/></svg>图谱</button>
+  <button class="item" data-page="review"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>复习 <span id="due-badge"></span></button>
   <div class="section">存档</div>
   <input id="archive-search" placeholder="搜索对话…" style="margin:0 8px 8px;
     padding:7px 10px;border:1px solid #e3e3e0;border-radius:9px;font:inherit;
@@ -417,9 +692,9 @@
     <span id="ui-font-label" class="meta" style="min-width:38px;text-align:center">100%</span>
     <button class="icon-btn" id="ui-font-up" title="界面放大">A＋</button>
   </div>
-  <button class="item" id="dark-toggle">🌙 深色模式</button>
-  <button class="item" data-page="settings">设置</button>
-  <button class="item" onclick="runSelfTest()">🤖 界面自检</button>
+  <button class="item" id="dark-toggle"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>深色模式</button>
+  <button class="item" data-page="settings"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>设置</button>
+  <button class="item" onclick="runSelfTest()"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v6L4.5 18a2 2 0 0 0 1.8 3h11.4a2 2 0 0 0 1.8-3L14 8V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/></svg>界面自检</button>
 </nav>
 <main>
   <!-- 首页 -->
@@ -430,9 +705,9 @@
         <div class="attach-row" id="home-attach"></div>
         <textarea id="quick-input" rows="2" placeholder="输入指令、粘贴资料，或贴一个 GitHub 链接…"></textarea>
         <div class="row">
-          <label class="plus" title="添加文件">＋<input type="file" id="home-upload" multiple accept=".pdf,.docx,.txt,.md,.markdown,.csv,.log" hidden></label>
+          <label class="plus" title="添加文件"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg><input type="file" id="home-upload" multiple accept=".pdf,.docx,.txt,.md,.markdown,.csv,.log" hidden></label>
           <span class="meta">文件 / GitHub 链接都会拆成卡片存档</span>
-          <button class="send" id="quick-send">↑</button>
+          <button class="send" id="quick-send" title="发送"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
         </div>
       </div>
       <div class="stats">
@@ -455,7 +730,7 @@
   <div id="page-chat" class="page">
     <div id="chat-title-bar" style="display:flex;align-items:center;gap:10px">
       <div id="chat-title" style="flex:1">选择或新建一个存档</div>
-      <button class="btn ghost" id="export-archive" style="margin-right:16px" title="导出对话为 Markdown">⬇ 导出</button>
+      <button class="btn ghost" id="export-archive" style="margin-right:16px" title="导出对话为 Markdown"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>导出</button>
     </div>
     <div id="messages"><div class="inner" id="messages-inner">
       <div class="empty">一个对话就是一个资料存档。<br>把文件、GitHub 链接和想法都放进来，我会精加工成卡片。</div>
@@ -465,12 +740,12 @@
         <div class="attach-row" id="chat-attach"></div>
         <textarea id="chat-input" rows="2" placeholder="输入消息，粘贴资料，或贴 GitHub 链接让我总结…"></textarea>
         <div class="row">
-          <label class="plus" title="添加文件">＋<input type="file" id="chat-upload" multiple accept=".pdf,.docx,.txt,.md,.markdown,.csv,.log" hidden></label>
+          <label class="plus" title="添加文件"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg><input type="file" id="chat-upload" multiple accept=".pdf,.docx,.txt,.md,.markdown,.csv,.log" hidden></label>
           <label class="meta"><input type="checkbox" id="extract"> 自动提炼记忆</label>
           <select id="preset" class="sel" title="切换模型厂商"></select>
           <button class="send" id="stop" style="display:none;background:#c0392b"
             title="停止生成">■</button>
-          <button class="send" id="send">↑</button>
+          <button class="send" id="send" title="发送"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
         </div>
       </div>
     </div>
@@ -484,10 +759,18 @@
         <input type="text" id="doc-search" placeholder="搜索知识点，回车确认…">
         <input type="text" id="github-url" placeholder="贴 GitHub 仓库链接导入…" style="flex:1">
         <button class="btn ghost" id="github-import">导入仓库</button>
-        <label class="btn" style="cursor:pointer">＋ 添加文档
+        <label class="btn" style="cursor:pointer"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>添加文档
           <input type="file" id="upload" multiple accept=".pdf,.docx,.txt,.md,.markdown,.csv,.log" hidden>
         </label>
       </div>
+      <div class="toolbar" style="margin-top:-6px">
+        <input type="text" id="lit-query"
+          placeholder="找文献：输入关键词，如 多粒度记忆 / video understanding">
+        <button class="btn" onclick="searchLiterature()">找文献</button>
+        <button class="btn ghost" onclick="openLit('cnki')">知网</button>
+        <button class="btn ghost" onclick="openLit('scholar')">谷歌学术</button>
+      </div>
+      <div id="lit-results" style="display:grid;gap:10px;margin-bottom:14px"></div>
       <p class="meta" id="upload-status" style="margin-bottom:14px">支持 PDF / Word / txt / md / GitHub 仓库，自动拆知识点存档；重新导入同名文件，旧知识点整批失效。</p>
       <div id="doc-grid" class="grid"></div>
       <div id="doc-detail" style="display:none"></div>
@@ -503,7 +786,7 @@
         <span style="flex:1"></span>
         <button class="btn ghost" id="project-chat">去对话</button>
         <button class="btn ghost" id="project-graph">知识图谱</button>
-        <button class="btn" id="project-ai-map">✨ AI 生成主题脑图</button>
+        <button class="btn" id="project-ai-map"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>AI 生成主题脑图</button>
       </div>
       <p class="meta" id="project-status" style="margin:10px 0 16px">
         一个对话就是一个项目：文档、标注、闪卡、记忆都挂在这里，AI 负责归类和建脑图。</p>
@@ -526,7 +809,7 @@
     <div class="wrap">
       <div style="display:flex;align-items:center;justify-content:space-between">
         <h2>事务</h2>
-        <button class="ghostbtn" onclick="reminderSettings()">🔔 闹钟设置</button>
+        <button class="ghostbtn" onclick="reminderSettings()"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>闹钟设置</button>
         <input type="file" id="tone-file" accept="audio/*" hidden>
       </div>
       <div style="display:flex;gap:8px;margin-bottom:18px">
@@ -545,7 +828,7 @@
       <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px">
         <h2 style="margin:0;flex:1">复习</h2>
         <select id="gen-archive" class="sel"><option value="">全部对话</option></select>
-        <button class="btn" id="gen-cards">＋ 生成闪卡</button>
+        <button class="btn" id="gen-cards"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>生成闪卡</button>
       </div>
       <div class="meta" id="gen-status" style="margin-bottom:20px"></div>
       <div class="stats-row" id="review-stats-row"></div>
@@ -559,17 +842,10 @@
         <h2 style="margin:0;white-space:nowrap">知识图谱</h2>
         <select id="graph-archive" class="sel" style="min-width:0;flex:1">
           <option value="">选一个对话…</option></select>
-        <span class="seg" style="display:inline-flex;border:1px solid #ddd;
-          border-radius:9px;overflow:hidden">
-          <button id="graph-mode-doc" style="border:0;background:#111;color:#fff;
-            padding:8px 14px;font-size:13px;cursor:pointer">文档关系</button>
-          <button id="graph-mode-knowledge" style="border:0;background:#fff;
-            padding:8px 14px;font-size:13px;cursor:pointer">知识点图谱</button>
-        </span>
         <button class="btn" style="white-space:nowrap;flex-shrink:0"
           onclick="renderGraph(true)">生成图谱</button>
       </div>
-      <p class="meta" style="margin:8px 0 14px">文档关系：自动按共享关键词连线（虚线），也可以自己添加联系（橙线）。点一篇文档看详情，可进它的文档图谱。知识点图谱是对话内全部知识点的关系图。</p>
+      <p class="meta" style="margin:8px 0 14px">选一篇文档进它的图谱，或点「生成图谱」看对话内全部知识点的关系图。文档之间的联系在列表里管理。</p>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;
         margin-bottom:12px">
         <span class="meta">多跳推理：</span>
@@ -647,6 +923,15 @@
 </main>
 <script>
 const $ = s => document.querySelector(s);
+
+// Lucide 图标子集（ISC），内联 SVG，统一 16/18px、1.75 描边
+const ICON_PATHS = {"home": "<path d=\"m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z\"/><polyline points=\"9 22 9 12 15 12 15 22\"/>", "file-text": "<path d=\"M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z\"/><path d=\"M14 2v4a2 2 0 0 0 2 2h4\"/><path d=\"M10 9H8\"/><path d=\"M16 13H8\"/><path d=\"M16 17H8\"/>", "layout-grid": "<rect width=\"7\" height=\"7\" x=\"3\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"14\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"14\" y=\"14\" rx=\"1\"/><rect width=\"7\" height=\"7\" x=\"3\" y=\"14\" rx=\"1\"/>", "list-checks": "<path d=\"M3 17l2 2 4-4\"/><path d=\"M3 7l2 2 4-4\"/><path d=\"M13 6h8\"/><path d=\"M13 12h8\"/><path d=\"M13 18h8\"/>", "network": "<rect x=\"9\" y=\"2\" width=\"6\" height=\"6\" rx=\"1\"/><rect x=\"2\" y=\"16\" width=\"6\" height=\"6\" rx=\"1\"/><rect x=\"16\" y=\"16\" width=\"6\" height=\"6\" rx=\"1\"/><path d=\"M12 8v4\"/><path d=\"M5 16v-2a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v2\"/>", "layers": "<path d=\"m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z\"/><path d=\"m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65\"/><path d=\"m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65\"/>", "settings": "<path d=\"M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>", "plus": "<path d=\"M5 12h14\"/><path d=\"M12 5v14\"/>", "moon": "<path d=\"M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z\"/>", "sun": "<circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2\"/><path d=\"M12 20v2\"/><path d=\"m4.93 4.93 1.41 1.41\"/><path d=\"m17.66 17.66 1.41 1.41\"/><path d=\"M2 12h2\"/><path d=\"M20 12h2\"/><path d=\"m6.34 17.66-1.41 1.41\"/><path d=\"m19.07 4.93-1.41 1.41\"/>", "flask": "<path d=\"M10 2v6L4.5 18a2 2 0 0 0 1.8 3h11.4a2 2 0 0 0 1.8-3L14 8V2\"/><path d=\"M8.5 2h7\"/><path d=\"M7 16h10\"/>", "download": "<path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><polyline points=\"7 10 12 15 17 10\"/><line x1=\"12\" x2=\"12\" y1=\"15\" y2=\"3\"/>", "sparkles": "<path d=\"m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z\"/>", "bell": "<path d=\"M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9\"/><path d=\"M10.3 21a1.94 1.94 0 0 0 3.4 0\"/>", "trash": "<path d=\"M3 6h18\"/><path d=\"M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6\"/><path d=\"M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2\"/>", "languages": "<path d=\"m5 8 6 6\"/><path d=\"m4 14 6-6 2-3\"/><path d=\"M2 5h12\"/><path d=\"M7 2h1\"/><path d=\"m22 22-5-10-5 10\"/><path d=\"M14 18h6\"/>", "pencil": "<path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\"/>", "pin": "<path d=\"M12 17v5\"/><path d=\"M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z\"/>", "music": "<path d=\"M9 18V5l12-2v13\"/><circle cx=\"6\" cy=\"18\" r=\"3\"/><circle cx=\"18\" cy=\"16\" r=\"3\"/>", "highlighter": "<path d=\"m9 11-6 6v3h9l3-3\"/><path d=\"m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4\"/>", "file": "<path d=\"M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z\"/><path d=\"M14 2v4a2 2 0 0 0 2 2h4\"/>", "arrow-left": "<path d=\"m12 19-7-7 7-7\"/><path d=\"M19 12H5\"/>", "arrow-up": "<path d=\"m5 12 7-7 7 7\"/><path d=\"M12 19V5\"/>", "x": "<path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/>", "check": "<path d=\"M20 6 9 17l-5-5\"/>", "alarm": "<circle cx=\"12\" cy=\"13\" r=\"8\"/><path d=\"M12 9v4l2.5 2.5\"/><path d=\"M5 3 2 6\"/><path d=\"m22 6-3-3\"/>", "wrench": "<path d=\"M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z\"/>", "party": "<path d=\"M5.8 11.3 2 22l10.7-3.79\"/><path d=\"M4 3h.01\"/><path d=\"M22 8h.01\"/><path d=\"M15 2h.01\"/><path d=\"M22 20h.01\"/><path d=\"m22 2-2.24.75a2.9 2.9 0 0 0-1.96 3.12c.1.86-.57 1.63-1.45 1.63h-.38c-.86 0-1.6.6-1.76 1.44L14 10l-2.25-.25c-.85-.09-1.62.58-1.63 1.44v.38c0 .86-.6 1.6-1.44 1.76L6 14l.75 2.24c.16.84-.6 1.6-1.44 1.76H5.93c-.86 0-1.63.57-1.63 1.45v.38c0 .86-.6 1.6-1.44 1.76L2 22l3.79-10.7\"/>", "alert": "<path d=\"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3\"/><path d=\"M12 9v4\"/><path d=\"M12 17h.01\"/>", "crop": "<path d=\"M6 2v14a2 2 0 0 0 2 2h14\"/><path d=\"M18 22V8a2 2 0 0 0-2-2H2\"/>", "message": "<path d=\"M7.9 20A9 9 0 1 0 4 16.1L2 22Z\"/>"};
+const icon = (name, size = 16) => '<svg class="ic" width="' + size
+  + '" height="' + size + '" viewBox="0 0 24 24" fill="none"'
+  + ' stroke="currentColor" stroke-width="1.75" stroke-linecap="round"'
+  + ' stroke-linejoin="round" aria-hidden="true">'
+  + (ICON_PATHS[name] || "") + "</svg>";
+const backBtn = (label, onclick) => '<button class="back-btn" onclick="' + onclick + '">' + icon("arrow-left") + label + "</button>";
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 // 自设计弹窗（替代浏览器 prompt/confirm/alert）
@@ -657,7 +942,7 @@ function showModal({title, message = "", fields = [], confirmText = "确定",
     mask.style.cssText = "position:fixed;inset:0;background:rgba(20,20,20,.35);"
       + "z-index:100;display:flex;align-items:center;justify-content:center";
     const box = document.createElement("div");
-    box.style.cssText = "background:#fff;border-radius:18px;padding:20px 22px;"
+    box.style.cssText = "background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:16px;padding:24px;"
       + "width:min(440px,92vw);max-height:86vh;overflow-y:auto;"
       + "box-shadow:0 20px 60px rgba(0,0,0,.2)";
     box.innerHTML = '<div style="font-size:17px;font-weight:600;margin-bottom:6px">'
@@ -699,7 +984,7 @@ function showModal({title, message = "", fields = [], confirmText = "确定",
       + 'padding:9px 20px;border-radius:10px;cursor:pointer;font:inherit">取消</button>'
       + '<button data-act="ok" style="border:0;color:#fff;padding:9px 22px;'
       + 'border-radius:10px;cursor:pointer;font:inherit;background:'
-      + (danger ? "#c0392b" : "#111") + '">' + esc(confirmText) + "</button></div>";
+      + (danger ? "var(--danger)" : "var(--accent)") + '">' + esc(confirmText) + "</button></div>";
     mask.appendChild(box);
     document.body.appendChild(mask);
     box.querySelectorAll("[data-act-btn]").forEach(btn => {
@@ -850,8 +1135,8 @@ function renderArchives(list) {
     '<div class="nav-archive' + (a.id === currentArchive ? " active" : "")
     + '" title="' + esc(a.summary || a.title) + '" onclick="openArchive(' + a.id + ')">'
     + '<span class="t">' + esc(a.title) + "</span>"
-    + '<button class="act" title="改名" onclick="renameArchive(event,' + a.id + ')">✎</button>'
-    + '<button class="act" title="删除" onclick="deleteArchive(event,' + a.id + ')">🗑</button></div>'
+    + '<button class="act" title="改名" onclick="renameArchive(event,' + a.id + ')">' + icon("pencil", 14) + '</button>'
+    + '<button class="act" title="删除" onclick="deleteArchive(event,' + a.id + ')">' + icon("trash") + '</button></div>'
   ).join("") : '<div class="meta" style="padding:4px 10px">'
     + (kw ? "没搜到" : "还没有存档") + "</div>";
 }
@@ -897,7 +1182,7 @@ function addMsg(role, text, trace, msgId) {
     + (trace ? '<div class="trace">' + esc(trace) + "</div>" : "")
     + (text ? '<div class="msg-actions">'
         + '<button title="复制" onclick="copyMsg(this)">' + ICON_COPY + "</button>"
-        + '<button title="翻译" onclick="translateMsg(this)">🌐</button>'
+        + '<button title="翻译" onclick="translateMsg(this)" title="翻译">' + icon("languages") + '</button>'
         + (role === "user"
             ? '<button title="编辑重发" onclick="editMsg(this)">' + ICON_EDIT + "</button>"
             : '<button title="重试" onclick="retryMsg()">' + ICON_RETRY + "</button>")
@@ -924,7 +1209,7 @@ async function translateMsg(btn) {
       box.className = "translation";
       div.appendChild(box);
     }
-    box.innerHTML = "🌐 " + renderMd(data.translation);
+    box.innerHTML = icon("languages") + " " + renderMd(data.translation);
   } catch (e) {
     let box = div.querySelector(".translation");
     if (!box) {
@@ -932,9 +1217,9 @@ async function translateMsg(btn) {
       box.className = "translation";
       div.appendChild(box);
     }
-    box.textContent = "🌐 翻译失败：" + e.message;
+    box.textContent = "翻译失败：" + e.message;
   }
-  btn.textContent = "🌐";
+  btn.innerHTML = icon("languages");
 }
 function copyMsg(btn) {
   const text = btn.closest(".msg").dataset.text;
@@ -1037,7 +1322,7 @@ async function sendChat(text) {
     }
     if (!data) data = {answer: streamed};
     const trace = (data.trace || []).map(t =>
-      "⚙ " + t.tool + "(" + JSON.stringify(t.arguments).slice(0, 120) + ")").join("\n")
+      icon("wrench", 14) + " " + t.tool + "(" + JSON.stringify(t.arguments).slice(0, 120) + ")").join("\n")
       + (data.extraction?.length ? "\n提炼 " + JSON.stringify(data.extraction) : "");
     thinking.remove();
     const msgEl = addMsg("assistant",
@@ -1103,7 +1388,7 @@ function stageFiles(files) {
 }
 function renderAttach() {
   const html = pendingFiles.map((f, i) =>
-    '<span class="attach-chip">📄 ' + esc(f.name)
+    '<span class="attach-chip">' + icon("file") + esc(f.name)
     + ' <button title="移除" onclick="unstageFile(' + i + ')">×</button></span>'
   ).join("");
   $("#chat-attach").innerHTML = html;
@@ -1118,7 +1403,7 @@ async function uploadFiles(files) {
   await ensureArchive();
   showPage("chat");
   for (const f of files) {
-    addMsg("user", "📄 " + f.name);
+    addMsg("user", f.name);
     const thinking = addMsg("assistant", "");
     thinking.innerHTML = '<div class="thinking">正在拆知识点存档…</div>';
     try {
@@ -1203,10 +1488,10 @@ async function renderDocs(list) {
     + '<div style="margin-top:10px">'
     + '<button style="border:0;background:none;cursor:pointer;color:#999" '
     + 'onclick="renameDoc(event,\''
-    + esc(d.filename).replace(/'/g, "\\'") + '\')">✎ 改名</button> '
+    + esc(d.filename).replace(/'/g, "\\'") + '\')">' + icon("pencil") + '改名</button> '
     + '<button style="border:0;background:none;cursor:pointer;color:#999" '
     + 'onclick="deleteDoc(event,\''
-    + esc(d.filename).replace(/'/g, "\\'") + '\')">🗑 删除</button>'
+    + esc(d.filename).replace(/'/g, "\\'") + '\')">' + icon("trash") + '删除</button>'
     + "</div></div>";
   const groups = new Map();
   for (const d of list) {
@@ -1296,6 +1581,89 @@ async function saveMark(text, color) {
     openDoc(currentDocFile, null, true);
   }
 }
+
+// 框选截图标记：拖框选区域 -> 裁 canvas -> 预览确认 -> 存图片标记
+let cropMode = false;
+function toggleCropMode() {
+  cropMode = !cropMode;
+  document.body.classList.toggle("crop-mode", cropMode);
+  const btn = $("#reader-crop");
+  if (btn) btn.classList.toggle("active", cropMode);
+}
+document.addEventListener("pointerdown", e => {
+  if (!cropMode) return;
+  const pageEl = e.target.closest
+    ? e.target.closest(".pdfViewer .page") : null;
+  if (!pageEl) { toggleCropMode(); return; }  // 点空白取消
+  e.preventDefault();
+  const pr = pageEl.getBoundingClientRect();
+  const x0 = e.clientX, y0 = e.clientY;
+  const box = document.createElement("div");
+  box.className = "crop-box";
+  pageEl.appendChild(box);
+  const move = ev => {
+    const x = Math.min(x0, ev.clientX), y = Math.min(y0, ev.clientY);
+    box.style.left = ((x - pr.left) / pr.width * 100) + "%";
+    box.style.top = ((y - pr.top) / pr.height * 100) + "%";
+    box.style.width = (Math.abs(ev.clientX - x0) / pr.width * 100) + "%";
+    box.style.height = (Math.abs(ev.clientY - y0) / pr.height * 100) + "%";
+  };
+  const up = ev => {
+    document.removeEventListener("pointermove", move);
+    document.removeEventListener("pointerup", up);
+    box.remove();
+    const nx = Math.min(x0, ev.clientX), ny = Math.min(y0, ev.clientY);
+    const rect = {x: (nx - pr.left) / pr.width, y: (ny - pr.top) / pr.height,
+      w: Math.abs(ev.clientX - x0) / pr.width,
+      h: Math.abs(ev.clientY - y0) / pr.height};
+    if (rect.w < 0.01 || rect.h < 0.01) return;  // 太小视为取消
+    cropPreview(pageEl, rect);
+  };
+  document.addEventListener("pointermove", move);
+  document.addEventListener("pointerup", up);
+}, true);
+function cropPreview(pageEl, rect) {
+  const canvas = pageEl.querySelector("canvas");
+  if (!canvas) return;
+  const sx = canvas.width * rect.x, sy = canvas.height * rect.y;
+  const sw = canvas.width * rect.w, sh = canvas.height * rect.h;
+  const out = document.createElement("canvas");
+  out.width = Math.round(sw); out.height = Math.round(sh);
+  out.getContext("2d").drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+  const dataUrl = out.toDataURL("image/png");
+  const page = Number(pageEl.dataset.pageNumber);
+  const mask = document.createElement("div");
+  mask.className = "modal-mask";
+  mask.innerHTML = '<div class="modal-box crop-preview">'
+    + "<h3>图片标记 · 第" + page + "页</h3>"
+    + '<img src="' + dataUrl + '" alt="框选截图">'
+    + '<input id="crop-note" placeholder="备注（可空，如：图3 架构图）"'
+    + ' style="width:100%;margin-top:10px">'
+    + '<div style="display:flex;gap:10px;justify-content:flex-end;'
+    + 'margin-top:14px"><button class="btn ghost" data-act="cancel">取消'
+    + '</button><button class="btn" data-act="ok">保存标记</button></div></div>';
+  document.body.appendChild(mask);
+  const close = () => mask.remove();
+  mask.onclick = e => { if (e.target === mask) close(); };
+  mask.querySelector('[data-act="cancel"]').onclick = close;
+  mask.querySelector('[data-act="ok"]').onclick = async () => {
+    const note = mask.querySelector("#crop-note").value.trim()
+      || ("图片标记 第" + page + "页");
+    const resp = await fetch("/api/marks", {method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({filename: currentDocFile, text: note,
+        archive_id: currentArchive, color: "blue", page,
+        rects: JSON.stringify([rect]), kind: "image", image: dataUrl})});
+    const saved = await resp.json().catch(() => null);
+    close();
+    if (saved && saved.id) {
+      currentMarks.push(saved);
+      if (pdfState) { pdfState.marks = currentMarks; drawMarkOverlays(); }
+      renderMarkList(currentMarks);
+    }
+    toggleCropMode();
+  };
+}
 async function openDoc(filename, highlight, keepScroll) {
   const paper0 = $("#reader-paper");
   const scrollPos = keepScroll && paper0 ? paper0.scrollTop : 0;
@@ -1348,7 +1716,7 @@ async function openDoc(filename, highlight, keepScroll) {
   currentMarks = mine;
   el.innerHTML = '<div class="reader">'
     + '<div class="reader-bar">'
-    + '<button class="icon-btn" onclick="backToDocs()">← 文档库</button>'
+    + backBtn("返回文档库", "backToDocs()")
     + '<span class="fname" title="' + esc(filename) + '">'
     + esc(filename) + "</span>"
     + '<span class="meta">' + data.chunks.length + " 个知识点 · "
@@ -1365,8 +1733,10 @@ async function openDoc(filename, highlight, keepScroll) {
     + (isPdf ? "缩小" : "字号减小") + '">A−</button>'
     + '<button class="icon-btn" id="reader-font-up" title="'
     + (isPdf ? "放大" : "字号加大") + '">A＋</button>'
-    + (isPdf ? '<button class="btn ghost" id="reader-translate-page">'
-        + "🌐 译整页</button>" : "")
+    + (isPdf ? '<button class="btn ghost" id="reader-crop" title="框选图表/公式/图片存为图片标记">'
+        + icon("crop") + '框选截图</button>'
+        + '<button class="btn ghost" id="reader-translate-page">'
+        + icon("languages") + '译整页</button>' : "")
     + '<button class="btn ghost" data-doc="' + esc(filename)
     + '" onclick="genCardsForDoc(this.dataset.doc)">生成闪卡</button>'
     + "</div>"
@@ -1395,6 +1765,7 @@ async function openDoc(filename, highlight, keepScroll) {
   if (isPdf) {
     initPdfViewer(filename, mine, highlight, scrollPos);
     $("#reader-translate-page").onclick = translatePdfPage;
+    $("#reader-crop").onclick = toggleCropMode;
   }
   el.querySelectorAll(".outline-item").forEach(btn => {
     btn.onclick = () => {
@@ -1651,6 +2022,12 @@ function drawMarkOverlays() {
             rect.setAttribute("fill-opacity", getMarkOpacity());
           }
           rect.setAttribute("width", r.w);
+          if (m.kind === "image") {
+            rect.setAttribute("fill", "none");
+            rect.setAttribute("stroke", "#c96442");
+            rect.setAttribute("stroke-width", "0.0025");
+            rect.setAttribute("stroke-dasharray", "0.008 0.005");
+          }
           rect.dataset.mark = m.id;
           svg.appendChild(rect);
         }
@@ -1696,7 +2073,7 @@ async function translatePdfPage() {
   }
   panel.innerHTML = "<b>第 " + pageNo + " 页翻译</b>"
     + '<button class="icon-btn" style="float:right" '
-    + 'onclick="document.querySelector(\'#pdf-translation\').remove()">✕</button>'
+    + 'onclick="document.querySelector(\'#pdf-translation\').remove()">' + icon("x", 14) + '</button>'
     + "<div>翻译中…</div>";
   try {
     const page = await pdfState.doc.getPage(pageNo);
@@ -1836,9 +2213,13 @@ function renderMarkList(mine) {
     + '<span class="bar" style="background:'
     + (m.color === "underline" ? "#e67e22"
         : MARK_COLORS[m.color] || MARK_COLORS.blue) + '"></span>'
-    + '<span class="txt">' + esc(m.text) + "</span>"
+    + (m.kind === "image"
+        ? '<span class="txt"><img class="mark-thumb" src="/api/marks/'
+          + m.id + '/image" alt="图片标记"><span>' + esc(m.text)
+          + (m.page ? " · 第" + m.page + "页" : "") + "</span></span>"
+        : '<span class="txt">' + esc(m.text) + "</span>")
     + '<button class="del" title="删除标注" onclick="event.stopPropagation();'
-    + 'deleteMark(' + m.id + ')">✕</button></div>').join("")
+    + 'deleteMark(' + m.id + ')">' + icon("x", 14) + '</button></div>').join("")
     : '<div class="meta" style="padding:4px 9px;line-height:1.7">'
       + "划选文字，点颜色就能高亮标注；标注会自动成为图谱节点。</div>";
   box.querySelectorAll(".note-item").forEach(item => {
@@ -1900,7 +2281,7 @@ async function renderSettings() {
   $("#contradictions").innerHTML = contra.items.length
     ? contra.items.map(g =>
         '<div class="card" style="margin-bottom:8px">'
-        + '<div class="meta">⚠ ' + (g.type === "sibling_keys"
+        + '<div class="meta">' + icon("alert", 14) + ' ' + (g.type === "sibling_keys"
             ? "同主题多键并存（key 漂移嫌疑）" : "内容高度重叠")
         + "</div>" + g.items.map(i =>
             '<div class="preview">' + esc(i.key) + "：" + esc(i.content)
@@ -1924,9 +2305,9 @@ async function renderSettings() {
     + (m.key ? esc(m.key) + " · " : "") + "v" + m.version + " · "
     + (m.status === "active" ? "有效" : "已失效")
     + ' <button style="border:0;background:none;cursor:pointer;color:#999" '
-    + 'onclick="editMemory(' + m.id + ')">✎ 编辑</button>'
+    + 'onclick="editMemory(' + m.id + ')">' + icon("pencil") + '编辑</button>'
     + ' <button style="border:0;background:none;cursor:pointer;color:#999" '
-    + 'onclick="deleteMemory(' + m.id + ')">🗑 删除</button>'
+    + 'onclick="deleteMemory(' + m.id + ')">' + icon("trash") + '删除</button>'
     + "</div></div>"
   ).join("") : '<div class="meta">暂无记忆</div>';
   $("#events").innerHTML = ev.events.length ? ev.events.map(e =>
@@ -1983,14 +2364,14 @@ async function loadReview(archiveId, title) {
     ? data.cards.filter(c => !c.archive_id) : data.cards;
   reviewIdx = 0;
   $("#gen-status").innerHTML =
-    '<a href="#" onclick="showGroups();return false">← 全部对话</a>　'
+    backBtn("返回全部对话", "showGroups()") + "　"
     + esc(title) + " · 今日待复习 " + reviewQueue.length + " 张";
   renderReviewCard();
 }
 function renderReviewCard() {
   const el = $("#review-area");
   if (reviewIdx >= reviewQueue.length) {
-    el.innerHTML = '<div class="empty">今天的复习完成了 🎉<br>没有闪卡时，点上面「从文档生成闪卡」。</div>';
+    el.innerHTML = '<div class="empty">今天的复习完成了<br>没有闪卡时，点上面「从文档生成闪卡」。</div>';
     return;
   }
   const c = reviewQueue[reviewIdx];
@@ -1999,7 +2380,7 @@ function renderReviewCard() {
     + reviewQueue.length + " · " + esc(c.source) + (c.reps ? " · 已复习 " + c.reps + " 次" : " · 新卡") + "</div>"
     + '<div class="flashcard" id="flashcard"><div style="text-align:right">'
     + '<button class="act" style="border:0;background:none;cursor:pointer;color:#999" '
-    + 'title="删除这张闪卡" onclick="deleteCard(event,' + c.id + ')">🗑 删除</button></div>'
+    + 'title="删除这张闪卡" onclick="deleteCard(event,' + c.id + ')">' + icon("trash") + '删除</button></div>'
     + '<div class="q">' + esc(c.question) + "</div>"
     + '<div class="a" id="fc-answer" style="display:none">' + esc(c.answer) + "</div>"
     + '<div class="meta" id="fc-hint" style="margin-top:16px">点击卡片看答案</div></div>'
@@ -2049,7 +2430,7 @@ showPage = name => {
   if (name === "tasks") renderTasks();
   if (name === "graph") {
     fillGraphArchives().then(() => {
-      if ($("#graph-archive").value) renderDocGraph();
+      if ($("#graph-archive").value) renderDocList();
     });
     loadGraphList();
   }
@@ -2112,20 +2493,37 @@ async function showGroups() {
         return '<div class="deck-card" onclick="openGroup('
           + (g.archive_id === null ? "null" : g.archive_id)
           + ', this.dataset.title)" data-title="' + esc(g.title) + '">'
-          + '<div class="name">💬 ' + esc(g.title) + "</div>"
+          + '<div class="name">' + icon("message") + esc(g.title) + "</div>"
           + '<div class="due-num">' + g.due + '</div>'
           + '<div class="due-lbl">今日待复习 · 共 ' + g.total + " 张</div>"
           + '<div class="bar"><div style="width:' + pct + '%"></div></div>'
+          + '<div class="deck-actions">'
+          + '<button title="编辑这个闪卡库" onclick="event.stopPropagation();'
+          + 'openGroup(' + (g.archive_id === null ? "null" : g.archive_id)
+          + ', this.closest(\'.deck-card\').dataset.title)">'
+          + icon("pencil", 15) + "编辑</button>"
+          + '<button title="删除这个闪卡库" onclick="event.stopPropagation();'
+          + 'deleteGroup(' + (g.archive_id === null ? "null" : g.archive_id)
+          + ', this.closest(\'.deck-card\').dataset.title, ' + g.total + ')">'
+          + icon("trash", 15) + "删除</button></div>"
           + "</div>";
       }).join("") + "</div>"
     : '<div class="empty">还没有对话，先去对话页存资料，再回来生成闪卡</div>';
+}
+async function deleteGroup(archiveId, title, total) {
+  if (!await askConfirm("删除闪卡库「" + title + "」的全部 " + total
+      + " 张闪卡？对话和文档不受影响。")) return;
+  const q = archiveId === null ? "none" : archiveId;
+  await fetch("/api/flashcard-groups/" + q, {method: "DELETE"});
+  showGroups();
+  refresh();
 }
 async function openGroup(archiveId, title) {
   currentGroup = {archiveId, title};
   const q = archiveId === null ? "none" : archiveId;
   const data = await get("/api/flashcards?archive_id=" + q);
   $("#gen-status").innerHTML =
-    '<a href="#" onclick="showGroups();return false">← 全部对话</a>　'
+    backBtn("返回全部对话", "showGroups()") + "　"
     + esc(title) + " · 共 " + data.cards.length + " 张";
   $("#review-stats-row").innerHTML = "";
   $("#review-area").innerHTML =
@@ -2149,9 +2547,9 @@ async function openGroup(archiveId, title) {
         + '<span style="float:right">'
         + '<button style="border:0;background:none;cursor:pointer;color:#999" '
         + 'data-q="' + esc(c.question) + '" data-a="' + esc(c.answer) + '" '
-        + 'onclick="editCard(' + c.id + ', this)">✎ 编辑</button> '
+        + 'onclick="editCard(' + c.id + ', this)">' + icon("pencil") + '编辑</button> '
         + '<button style="border:0;background:none;cursor:pointer;color:#999" '
-        + 'onclick="deleteGroupCard(' + c.id + ')">🗑 删除</button>'
+        + 'onclick="deleteGroupCard(' + c.id + ')">' + icon("trash") + '删除</button>'
         + "</span></div></div>").join("")
       : '<div class="empty">这个对话还没有闪卡，点「手动加卡」或回上层生成</div>');
 }
@@ -2430,13 +2828,13 @@ async function renderTasks() {
     + (t.due ? '<span class="tag" style="' + (!t.done && t.due < today
         ? "background:#fdecec;color:#c0392b" : "") + '">'
         + (t.due < today && !t.done ? "已过期 " : "") + esc(t.due) + "</span>" : "")
-    + (t.alarm_at ? '<span class="tag">⏰ ' + esc(t.alarm_at) + "</span>" : "")
+    + (t.alarm_at ? '<span class="tag">' + icon("alarm", 12) + esc(t.alarm_at) + "</span>" : "")
     + '<button style="border:0;background:none;cursor:pointer;font-size:16px;'
     + (t.alarm_at ? "" : "opacity:.3;filter:grayscale(1)") + '" title="'
     + (t.alarm_at ? "已设闹钟，点修改" : "没设闹钟，点设置") + '" '
-    + 'onclick="editAlarm(' + t.id + ')">🔔</button>'
+    + 'onclick="editAlarm(' + t.id + ')">' + icon("bell", 18) + '</button>'
     + '<button style="border:0;background:none;cursor:pointer;color:#aaa" '
-    + 'onclick="deleteTask(' + t.id + ')">🗑</button></div>'
+    + 'onclick="deleteTask(' + t.id + ')">' + icon("trash") + '</button></div>'
   ).join("") : '<div class="empty">还没有待办。对话里说"帮我记个事"也会加到这里。</div>';
 }
 async function toggleTask(id) {
@@ -2487,7 +2885,7 @@ async function loadGraphList() {
     el.innerHTML = data.graphs.length ? data.graphs.map(g =>
       '<div class="card click" style="display:flex;align-items:center;gap:12px;'
       + 'padding:14px 18px" onclick="openGraph(' + g.archive_id + ')">'
-      + '<span style="font-size:20px">🕸</span><div style="flex:1;min-width:0">'
+      + '<span style="color:var(--text-2);display:inline-flex">' + icon("network", 20) + '</span><div style="flex:1;min-width:0">'
       + '<div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;'
       + 'white-space:nowrap">' + esc(g.title) + "</div>"
       + '<div class="meta">' + g.nodes + " 个节点 · 生成于 "
@@ -2523,15 +2921,8 @@ async function fillGraphArchives() {
       || (currentArchive || "");
   } catch (e) { /* 忽略 */ }
 }
-function setGraphMode(mode) {
-  const bd = $("#graph-mode-doc"), bk = $("#graph-mode-knowledge");
-  if (!bd || !bk) return;
-  bd.style.background = mode === "doc" ? "#111" : "#fff";
-  bd.style.color = mode === "doc" ? "#fff" : "#333";
-  bk.style.background = mode === "knowledge" ? "#111" : "#fff";
-  bk.style.color = mode === "knowledge" ? "#fff" : "#333";
-}
-async function renderDocGraph() {
+function setGraphMode(mode) { /* 模式切换已去掉：文档列表 + 知识点图谱 */ }
+async function renderDocList() {
   const sel = $("#graph-archive");
   const el = $("#graph-area");
   if (!sel.value) {
@@ -2539,7 +2930,6 @@ async function renderDocGraph() {
     return;
   }
   localStorage.setItem("graphArchive", sel.value);
-  setGraphMode("doc");
   $("#graph-crumb").innerHTML = "";
   let data;
   try {
@@ -2550,172 +2940,72 @@ async function renderDocGraph() {
   }
   if (!data.nodes.length) {
     el.innerHTML = '<div class="empty">这个对话里还没有文档，'
-      + "导入资料后这里会自动连线。</div>";
+      + "导入资料后这里会列出来。</div>";
     return;
   }
-  const W = 940, H = 520, cx = W / 2, cy = H / 2;
-  const pos = {};
-  data.nodes.forEach((n, i) => {
-    if (data.nodes.length === 1) { pos[n.id] = {x: cx, y: cy}; return; }
-    const angle = i / data.nodes.length * Math.PI * 2 - Math.PI / 2;
-    const r = Math.min(cx, cy) - 130;
-    pos[n.id] = {x: cx + r * Math.cos(angle), y: cy + r * Math.sin(angle)};
+  const relOf = id => data.edges.filter(e => e.source === id || e.target === id);
+  const rows = data.nodes.map(n => {
+    const rel = relOf(n.id);
+    const relHtml = rel.length
+      ? '<div class="meta" style="margin-top:6px">联系：' + rel.map(e => {
+          const other = e.source === n.id ? e.target : e.source;
+          return esc(other) + "（" + esc(e.label) + "）"
+            + (e.kind === "user"
+                ? ' <button class="btn ghost" data-del-edge="' + e.id
+                  + '" style="padding:1px 8px;font-size:12px">删除</button>'
+                : "");
+        }).join("；") + "</div>"
+      : "";
+    return '<div style="display:flex;align-items:center;gap:12px;'
+      + 'padding:14px 18px;border-bottom:1px solid var(--border)">'
+      + '<span style="color:var(--text-2);display:inline-flex">'
+      + icon("file", 20) + "</span>"
+      + '<div style="flex:1;min-width:0">'
+      + '<div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;'
+      + 'white-space:nowrap">' + esc(n.label) + "</div>"
+      + '<div class="meta">' + n.chunks + " 个知识点"
+      + ((n.keywords || []).length
+          ? " · 关键词：" + esc(n.keywords.join("、")) : "") + "</div>"
+      + relHtml + "</div>"
+      + '<button class="btn ghost" data-open-doc="' + esc(n.id)
+      + '">打开阅读器</button>'
+      + '<button class="btn" data-inner-doc="' + esc(n.id)
+      + '">查看文档图谱</button></div>';
+  }).join("");
+  const opts = data.nodes.map(n =>
+    '<option value="' + esc(n.id) + '">' + esc(n.label) + "</option>").join("");
+  el.innerHTML = rows
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;'
+    + 'padding:14px 18px"><span class="meta">添加联系：</span>'
+    + '<select id="dg-source" class="sel">' + opts + "</select>"
+    + '<span class="meta">→</span>'
+    + '<select id="dg-target" class="sel">' + opts + "</select>"
+    + '<input id="dg-label" placeholder="联系说明，如：方法对比" '
+    + 'style="border:1px solid var(--border);border-radius:10px;'
+    + 'padding:8px 12px;font-size:13px;background:var(--surface);color:var(--text)">'
+    + '<button class="btn ghost" id="dg-add">＋ 添加联系</button></div>';
+  el.querySelectorAll("[data-open-doc]").forEach(btn => {
+    btn.onclick = () => { showPage("docs"); openDoc(btn.dataset.openDoc); };
   });
-  const byId = {};
-  data.nodes.forEach(n => byId[n.id] = n);
-  el.innerHTML = '<svg id="docgraph-svg" viewBox="0 0 ' + W + " " + H
-    + '" style="width:100%;cursor:grab;touch-action:none">'
-    + '<g id="docgraph-view"></g></svg>'
-    + '<div id="docgraph-detail" style="padding:14px 18px;'
-    + 'border-top:1px solid #eee;font-size:14px;line-height:1.7;color:#555">'
-    + "点击一篇文档看它的联系，或进它的文档图谱。</div>";
-  const svg = $("#docgraph-svg"), view = $("#docgraph-view");
-  let scale = 1, panX = 0, panY = 0, selected = null;
-  function draw() {
-    view.setAttribute("transform",
-      "translate(" + panX + "," + panY + ") scale(" + scale + ")");
-    const lines = data.edges.map(e => {
-      const a = pos[e.source], b = pos[e.target];
-      if (!a || !b) return "";
-      const hot = selected && (e.source === selected || e.target === selected);
-      const user = e.kind === "user";
-      return '<line x1="' + a.x + '" y1="' + a.y + '" x2="' + b.x
-        + '" y2="' + b.y + '" stroke="'
-        + (user ? "#e67e22" : hot ? "#111" : "#ccc")
-        + '" stroke-width="' + (user || hot ? 2.5 : 1.5) + '"'
-        + (user ? "" : ' stroke-dasharray="5 4"') + "><title>"
-        + esc(e.label) + "</title></line>";
-    }).join("");
-    const nodes = data.nodes.map(n => {
-      const p = pos[n.id];
-      const hot = n.id === selected;
-      const label = n.label.length > 22 ? n.label.slice(0, 22) + "…" : n.label;
-      const w = Math.max(90, label.length * 13 + 24);
-      return '<g class="dgnode" data-id="' + esc(n.id)
-        + '" style="cursor:pointer">'
-        + '<rect x="' + (p.x - w / 2) + '" y="' + (p.y - 19)
-        + '" width="' + w + '" height="38" rx="19" fill="'
-        + (hot ? "#111" : "#f2f8ff") + '" stroke="'
-        + (hot ? "#111" : "#b9d4f5") + '"/>'
-        + '<text x="' + p.x + '" y="' + (p.y + 5)
-        + '" text-anchor="middle" font-size="12.5" fill="'
-        + (hot ? "#fff" : "#333") + '">' + esc(label) + "</text>"
-        + '<text x="' + p.x + '" y="' + (p.y + 34)
-        + '" text-anchor="middle" font-size="11" fill="#aaa">'
-        + n.chunks + " 个知识点</text></g>";
-    }).join("");
-    view.innerHTML = lines + nodes;
-    view.querySelectorAll(".dgnode").forEach(g => {
-      g.addEventListener("pointerdown", ev => {
-        if (ev.button === 0) startDrag(ev, g.dataset.id);
-      });
-    });
-  }
-  function selectDoc(id) {
-    selected = id;
-    const n = byId[id];
-    const rel = data.edges.filter(e => e.source === id || e.target === id);
-    const others = data.nodes.filter(x => x.id !== id);
-    $("#docgraph-detail").innerHTML =
-      "<b>" + esc(n.label) + "</b>"
-      + '<div class="meta" style="margin:4px 0">' + n.chunks
-      + " 个知识点 · 关键词：" + esc((n.keywords || []).join("、")) + "</div>"
-      + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">'
-      + '<button class="btn ghost" id="dg-open">打开阅读器</button>'
-      + '<button class="btn" id="dg-inner">查看文档图谱</button></div>'
-      + (rel.length ? '<div class="meta">联系 ' + rel.length + " 条：</div>"
-          + rel.map(e => {
-              const other = e.source === id ? e.target : e.source;
-              return '<div style="display:flex;gap:8px;align-items:center;'
-                + 'padding:4px 0"><span style="color:'
-                + (e.kind === "user" ? "#e67e22" : "#aaa") + '">'
-                + (e.kind === "user" ? "━" : "┄") + "</span>"
-                + '<span style="flex:1;min-width:0;overflow:hidden;'
-                + 'text-overflow:ellipsis;white-space:nowrap">'
-                + esc(other) + ' <span class="meta">' + esc(e.label)
-                + "</span></span>"
-                + (e.kind === "user"
-                    ? '<button class="btn ghost" data-del-edge="' + e.id
-                      + '">删除</button>' : "")
-                + "</div>";
-            }).join("") : '<div class="meta">还没有联系。</div>')
-      + (others.length
-          ? '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">'
-            + '<select id="dg-target" class="sel">'
-            + others.map(o => '<option value="' + esc(o.id) + '">'
-                + esc(o.label) + "</option>").join("") + "</select>"
-            + '<input id="dg-label" placeholder="联系说明，如：方法对比" '
-            + 'style="border:1px solid #ddd;border-radius:10px;'
-            + 'padding:8px 12px;font-size:13px">'
-            + '<button class="btn ghost" id="dg-add">＋ 添加联系</button></div>'
-          : "");
-    $("#dg-open").onclick = () => { showPage("docs"); openDoc(id); };
-    $("#dg-inner").onclick = () => renderGraph(false, id);
-    document.querySelectorAll("[data-del-edge]").forEach(btn => {
-      btn.onclick = async () => {
-        await fetch("/api/doc-edges/" + btn.dataset.delEdge,
-          {method: "DELETE"});
-        renderDocGraph();
-      };
-    });
-    const addBtn = $("#dg-add");
-    if (addBtn) addBtn.onclick = async () => {
-      await fetch("/api/doc-edges", {method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({archive_id: Number(sel.value), source: id,
-          target: $("#dg-target").value,
-          label: $("#dg-label").value.trim()})});
-      renderDocGraph();
+  el.querySelectorAll("[data-inner-doc]").forEach(btn => {
+    btn.onclick = () => renderGraph(false, btn.dataset.innerDoc);
+  });
+  el.querySelectorAll("[data-del-edge]").forEach(btn => {
+    btn.onclick = async () => {
+      await fetch("/api/doc-edges/" + btn.dataset.delEdge, {method: "DELETE"});
+      renderDocList();
     };
-    draw();
-  }
-  function toSvg(ev) {
-    const rect = svg.getBoundingClientRect();
-    return {x: (ev.clientX - rect.left) / rect.width * W,
-            y: (ev.clientY - rect.top) / rect.height * H};
-  }
-  let drag = null;
-  function startDrag(ev, id) {
-    ev.stopPropagation();
-    const p = toSvg(ev);
-    drag = {id, dx: pos[id].x - (p.x - panX) / scale,
-            dy: pos[id].y - (p.y - panY) / scale, moved: false};
-    svg.setPointerCapture(ev.pointerId);
-  }
-  svg.addEventListener("pointerdown", ev => {
-    const p = toSvg(ev);
-    drag = {pan: true, sx: p.x - panX, sy: p.y - panY};
-    svg.setPointerCapture(ev.pointerId);
   });
-  svg.addEventListener("pointermove", ev => {
-    if (!drag) return;
-    const p = toSvg(ev);
-    if (drag.pan) { panX = p.x - drag.sx; panY = p.y - drag.sy; }
-    else {
-      const nx = (p.x - panX) / scale + drag.dx;
-      const ny = (p.y - panY) / scale + drag.dy;
-      if (Math.abs(nx - pos[drag.id].x) + Math.abs(ny - pos[drag.id].y) > 3) {
-        drag.moved = true;
-      }
-      pos[drag.id].x = nx;
-      pos[drag.id].y = ny;
-    }
-    draw();
-  });
-  svg.addEventListener("pointerup", () => {
-    if (drag && !drag.pan && !drag.moved) selectDoc(drag.id);
-    drag = null;
-  });
-  svg.addEventListener("wheel", ev => {
-    ev.preventDefault();
-    scale = Math.min(3, Math.max(0.4, scale * (ev.deltaY < 0 ? 1.1 : 0.9)));
-    draw();
-  }, {passive: false});
-  draw();
+  $("#dg-add").onclick = async () => {
+    await fetch("/api/doc-edges", {method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({archive_id: Number(sel.value),
+        source: $("#dg-source").value, target: $("#dg-target").value,
+        label: $("#dg-label").value.trim()})});
+    renderDocList();
+  };
 }
-$("#graph-mode-doc").onclick = () => renderDocGraph();
-$("#graph-mode-knowledge").onclick = () => renderGraph(false);
-$("#graph-archive").onchange = () => renderDocGraph();
+$("#graph-archive").onchange = () => renderDocList();
 async function renderGraph(regenerate = true, filename = null) {
   const sel = $("#graph-archive");
   if (!sel.value) {
@@ -2725,10 +3015,10 @@ async function renderGraph(regenerate = true, filename = null) {
   }
   localStorage.setItem("graphArchive", sel.value);
   setGraphMode("knowledge");
-  $("#graph-crumb").innerHTML = filename
-    ? '<button class="btn ghost" onclick="renderDocGraph()">← 文档关系</button>'
-      + ' <b>' + esc(filename) + "</b> <span class=\"meta\">的文档图谱</span>"
-    : "";
+  $("#graph-crumb").innerHTML = backBtn("返回文档列表", "renderDocList()")
+    + (filename
+      ? ' <b>' + esc(filename) + "</b> <span class=\"meta\">的文档图谱</span>"
+      : ' <span class="meta">全部知识点图谱</span>');
   if (regenerate && !filename) setTimeout(loadGraphList, 600);
   let data;
   try {
@@ -2755,11 +3045,12 @@ async function renderGraph(regenerate = true, filename = null) {
   });
   const byId = {};
   data.nodes.forEach(n => byId[n.id] = n);
-  el.innerHTML = '<svg id="graph-svg" viewBox="0 0 ' + W + " " + H
+  el.innerHTML = '<div class="graph-layout"><div class="graph-canvas">'
+    + '<svg id="graph-svg" viewBox="0 0 ' + W + " " + H
     + '" style="width:100%;cursor:grab;touch-action:none">'
-    + '<g id="graph-view"></g></svg>'
-    + '<div id="graph-detail" style="padding:14px 18px;border-top:1px solid #eee;'
-    + 'font-size:14px;line-height:1.7;color:#555">点击节点看详情，拖动节点移动，滚轮缩放，拖空白平移。</div>';
+    + '<g id="graph-view"></g></svg></div>'
+    + '<aside id="graph-detail" class="graph-side">'
+    + "点击节点看详情，拖动节点移动，滚轮缩放，拖空白平移。</aside></div>";
   const svg = $("#graph-svg"), view = $("#graph-view");
   let scale = 1, panX = 0, panY = 0, selected = null, hoverId = null;
   const navStack = [];
@@ -2816,10 +3107,10 @@ async function renderGraph(regenerate = true, filename = null) {
       '<div style="padding:6px 10px;color:#999;font-size:12px">'
       + esc(n.label.slice(0, 18)) + "</div>"
       + '<button style="display:block;width:100%;text-align:left;border:0;'
-      + 'background:none;padding:8px 10px;border-radius:7px;cursor:pointer">✎ 编辑记忆</button>'
+      + 'background:none;padding:8px 10px;border-radius:7px;cursor:pointer">' + icon("pencil") + '编辑记忆</button>'
       + '<button style="display:block;width:100%;text-align:left;border:0;'
       + 'background:none;padding:8px 10px;border-radius:7px;cursor:pointer;'
-      + 'color:#c0392b">🗑 删除记忆</button>';
+      + 'color:#c0392b>' + icon("trash") + '删除记忆</button>';
     document.body.appendChild(menu);
     const [editBtn, delBtn] = menu.querySelectorAll("button");
     editBtn.onclick = async () => {
@@ -2883,8 +3174,8 @@ async function renderGraph(regenerate = true, filename = null) {
       + '<span style="color:#bbb;flex-shrink:0">›</span></button>').join("");
     $("#graph-detail").innerHTML =
       (navStack.length
-        ? '<button class="btn ghost" id="graph-back" style="padding:5px 12px;'
-          + 'font-size:13px;margin-bottom:8px">← 返回上一个</button><br>' : "")
+        ? '<button class="back-btn" id="graph-back" style="margin-bottom:8px">'
+          + icon("arrow-left") + '返回上一个</button><br>' : "")
       + "<b>" + esc(n.content || n.label) + "</b>"
       + '<div class="meta" style="margin:6px 0">' + esc(n.layer)
       + (n.key ? " · " + esc(n.key) : "") + "</div>"
@@ -3106,7 +3397,7 @@ async function reminderSettings() {
        ["canon","卡农旋律"],["morning","晨光上行"],["bell","铃铛"],
        ["digital","电子表滴滴"],["urgent","紧急警报"],
        ["custom","自定义导入的闹铃"]]},
-    {type:"actions", buttons:[["import-tone","🎵 导入自己的闹铃"],
+    {type:"actions", buttons:[["import-tone","导入自己的闹铃"],
        ["preview-tone","▶ 试听选中的"]]},
     {name:"style", label:"提示方式", value:p.style, type:"select",
      options:[["banner","顶部横幅"],["modal","弹窗，必须点确认"],
@@ -3271,11 +3562,12 @@ $("#ui-font-down").onclick = () =>
 $("#dark-toggle").onclick = () => {
   const on = document.body.classList.toggle("dark");
   localStorage.setItem("darkMode", on ? "1" : "");
-  $("#dark-toggle").textContent = on ? "☀️ 浅色模式" : "🌙 深色模式";
+  $("#dark-toggle").innerHTML = icon(on ? "sun" : "moon", 18)
+    + (on ? "浅色模式" : "深色模式");
 };
 if (localStorage.getItem("darkMode")) {
   document.body.classList.add("dark");
-  $("#dark-toggle").textContent = "☀️ 浅色模式";
+  $("#dark-toggle").innerHTML = icon("sun", 18) + "浅色模式";
 }
 $("#export-archive").onclick = () => {
   if (currentArchive) location.href = "/api/archives/" + currentArchive + "/export";
@@ -3336,6 +3628,72 @@ $("#preset").onchange = async e => {
 };
 loadPresets();
 
+let litLinks = {};
+function litQuery() { return $("#lit-query").value.trim(); }
+function openLit(kind) {
+  const q = litQuery();
+  if (!q) { tellUser("先输入关键词", "在找文献框里填关键词再点。"); return; }
+  const url = kind === "cnki"
+    ? "https://kns.cnki.net/kns8s/defaultresult/index?korder=SU&kw="
+      + encodeURIComponent(q)
+    : "https://scholar.google.com/scholar?hl=zh-CN&q="
+      + encodeURIComponent(q);
+  window.open(url, "_blank");
+}
+function clearLit() { $("#lit-results").innerHTML = ""; $("#lit-query").value = ""; }
+async function searchLiterature() {
+  const q = litQuery();
+  const box = $("#lit-results");
+  if (!q) { tellUser("先输入关键词", "在找文献框里填关键词再点。"); return; }
+  box.innerHTML = backBtn("返回文档库", "clearLit()")
+    + '<div class="meta">检索中（Crossref + Semantic Scholar）…</div>';
+  try {
+    const data = await get("/api/literature/search?q="
+      + encodeURIComponent(q));
+    litLinks = data.links || {};
+    if (!data.results.length) {
+      box.innerHTML = backBtn("返回文档库", "clearLit()")
+        + '<div class="meta">站内没查到，点「知网」或'
+        + '「谷歌学术」去官方站搜。</div>';
+      return;
+    }
+    box.innerHTML = backBtn("返回文档库", "clearLit()") + data.results.map((r, i) =>
+      '<div class="card" style="padding:14px 16px">'
+      + '<div style="font-weight:600">' + esc(r.title) + '</div>'
+      + '<div class="meta" style="margin:4px 0">'
+      + esc([r.authors, r.year, r.venue,
+             r.citations != null ? "被引 " + r.citations : ""]
+            .filter(Boolean).join(" · ")) + '</div>'
+      + (r.abstract ? '<div class="meta" style="line-height:1.6">'
+         + esc(r.abstract.slice(0, 240)) + '…</div>' : "")
+      + '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">'
+      + '<button class="btn ghost" onclick="importLit(' + i
+      + ')">导入文档库</button>'
+      + (r.url ? '<a class="btn ghost" target="_blank" href="'
+         + esc(r.url) + '">原文</a>' : "")
+      + (r.pdf_url ? '<a class="btn ghost" target="_blank" href="'
+         + esc(r.pdf_url) + '">开放 PDF</a>' : "")
+      + '<span class="meta">' + esc(r.source) + '</span></div></div>'
+    ).join("");
+    window._litResults = data.results;
+  } catch (e) {
+    box.innerHTML = backBtn("返回文档库", "clearLit()")
+      + '<div class="meta">检索失败，后端可能没重启。</div>';
+  }
+}
+async function importLit(i) {
+  const r = (window._litResults || [])[i];
+  if (!r) return;
+  const resp = await fetch("/api/literature/import", {method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(r)});
+  const data = await resp.json();
+  if (data.ok) {
+    tellUser("已导入", "《" + r.title.slice(0, 40) + "》已进文档库，"
+      + "拆出 " + (data.chunks || 0) + " 个知识点。");
+    refresh();
+  } else tellUser("导入失败", JSON.stringify(data));
+}
 async function graphPath() {
   const from = $("#path-from").value.trim();
   const to = $("#path-to").value.trim();
@@ -3436,7 +3794,8 @@ async function renderProject(force) {
           .replace("T", " ")
       : "按文档结构生成，点右上角让 AI 按主题聚类";
     $("#project-ai-map").textContent = mm.ai
-      ? "✨ 重新生成主题脑图" : "✨ AI 生成主题脑图";
+      ? icon("sparkles") + "重新生成主题脑图"
+      : icon("sparkles") + "AI 生成主题脑图";
     renderMindmap(mm.tree);
     $("#project-docs").innerHTML = ov.documents.length
       ? ov.documents.map(d => '<div class="line click" data-doc="'
@@ -3449,7 +3808,7 @@ async function renderProject(force) {
       '<div class="line click" data-doc="' + esc(m.filename)
       + '" data-text="' + esc(m.text.slice(0, 60))
       + '" onclick="showPage(\'docs\');openDoc(this.dataset.doc,'
-      + 'this.dataset.text)">📌 ' + esc(m.text.slice(0, 60))
+      + 'this.dataset.text)">' + icon("pin") + esc(m.text.slice(0, 60))
       + '<div class="meta">' + esc(m.filename) + "</div></div>").join("")
       + ov.recent_memories.map(m =>
         '<div class="line">' + esc(m.content)
@@ -3539,7 +3898,7 @@ $("#project-ai-map").onclick = async ev => {
   } catch (err) {
     $("#project-status").textContent = "AI 脑图生成失败：" + err.message;
     ev.target.disabled = false;
-    ev.target.textContent = "✨ AI 生成主题脑图";
+    ev.target.innerHTML = icon("sparkles") + "AI 生成主题脑图";
   }
 };
 async function loadLan() {
@@ -3623,7 +3982,7 @@ document.addEventListener("contextmenu", e => {
   if (oldMenu) oldMenu.remove();
   const menu = document.createElement("div");
   menu.id = "mark-menu";
-  menu.innerHTML = "<button>🗑 删除画记"
+  menu.innerHTML = "<button>" + icon("trash") + "删除画记"
     + (dupes.length > 1 ? "（重叠 " + dupes.length + " 条）" : "")
     + "</button>";
   document.body.appendChild(menu);
@@ -3676,7 +4035,7 @@ document.addEventListener("mouseup", e => {
   if (!inDoc) {
     const btn = document.createElement("button");
     btn.id = "sel-translate";
-    btn.textContent = "🌐 翻译";
+    btn.innerHTML = icon("languages") + "翻译";
     btn.style.left = Math.min(e.clientX, innerWidth - 110) + "px";
     btn.style.top = (e.clientY + 14) + "px";
     const anchor = e.target.closest(".msg");
@@ -3713,12 +4072,12 @@ document.addEventListener("mouseup", e => {
     + '<input type="range" id="mark-opacity" min="5" max="80" step="5">'
     + '<span id="mark-opacity-val"></span></div>'
     + '<div class="tabs"><button id="tab-translate" class="active">'
-    + "🌐 翻译</button>"
-    + '<button id="tab-highlight">🖍 高亮</button></div>'
+    + icon("languages") + '翻译</button>'
+    + '<button id="tab-highlight">' + icon("highlighter") + '高亮</button></div>'
     + '<div id="sel-translation">翻译中…</div>'
     + '<div class="actions">'
     + '<button id="pop-underline">下划线</button>'
-    + '<button id="pop-mark">📌 标记节点</button>'
+    + '<button id="pop-mark">' + icon("pin") + '标记节点</button>'
     + '<button id="pop-copy">复制</button>'
     + "</div>";
   document.body.appendChild(popup);
@@ -3813,8 +4172,8 @@ async function translateSelection(text, btn, anchor, rect) {
   }
   const close = anchor ? ""
     : '<button style="float:right;border:0;background:none;cursor:pointer;'
-      + 'color:#bbb" onclick="this.parentElement.remove()">✕</button>';
-  box.innerHTML = close + "🌐 翻译中…";
+      + 'color:#bbb" onclick="this.parentElement.remove()">' + icon("x", 14) + '</button>';
+  box.innerHTML = close + "翻译中…";
   box.scrollIntoView({block: "nearest"});
   try {
     const r = await fetch("/api/translate", {method: "POST",
@@ -3822,9 +4181,9 @@ async function translateSelection(text, btn, anchor, rect) {
       body: JSON.stringify({text})});
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || r.status);
-    box.innerHTML = close + "🌐 " + renderMd(data.translation);
+    box.innerHTML = close + icon("languages") + " " + renderMd(data.translation);
   } catch (err) {
-    box.innerHTML = close + "🌐 翻译失败：" + esc(err.message);
+    box.innerHTML = close + "翻译失败：" + esc(err.message);
   }
 }
 // 界面自检 Agent：像人一样操作界面，逐项验证功能
@@ -3837,7 +4196,7 @@ async function runSelfTest() {
     + "max-height:70vh;overflow:auto;background:#111;color:#eee;border-radius:16px;"
     + "padding:16px 18px;z-index:300;font-size:13px;line-height:1.9;"
     + "box-shadow:0 16px 48px rgba(0,0,0,.35)";
-  panel.innerHTML = "<b>🤖 界面自检 Agent</b><div id='st-log'></div>";
+  panel.innerHTML = "<b>界面自检 Agent</b><div id='st-log'></div>";
   document.body.appendChild(panel);
   const cursor = document.createElement("div");
   cursor.style.cssText = "position:fixed;width:18px;height:18px;border-radius:50%;"
@@ -3848,7 +4207,7 @@ async function runSelfTest() {
   let pass = 0, fail = 0;
   const say = (ok, name, extra = "") => {
     if (ok) pass++; else fail++;
-    log.innerHTML += "<div>" + (ok ? "✅" : "❌") + " " + name
+    log.innerHTML += "<div>" + (ok ? "PASS" : "FAIL") + " " + name
       + (extra ? " <span style='color:#999'>" + extra + "</span>" : "") + "</div>";
     panel.scrollTop = panel.scrollHeight;
   };
@@ -3896,7 +4255,7 @@ async function runSelfTest() {
     await sleep(900);
     say(document.body.textContent.includes(taskName), "事务添加");
     const bell = [...document.querySelectorAll("#task-list button")]
-      .find(b => b.textContent.includes("🔔"));
+      .find(b => (b.title || "").includes("闹钟"));
     say(!!bell, "事务闹钟按钮");
     // 4 图谱页
     await click(nav("graph"));
@@ -4022,9 +4381,13 @@ async function deepSelfTest(ctx) {
   say(true, "带文件发送完成");
   // D 文档库打开 + 划选标记
   await click(nav("docs"));
-  await sleep(1000);
-  const docCard = [...document.querySelectorAll("#doc-grid .card")]
-    .find(c => c.textContent.includes("自检" + stamp));
+  // refresh() 异步拉取+分组渲染，文档多时超 1 秒：轮询等卡片出现
+  let docCard = null;
+  for (let i = 0; i < 20 && !docCard; i++) {
+    await sleep(500);
+    docCard = [...document.querySelectorAll("#doc-grid .card")]
+      .find(c => c.textContent.includes("自检" + stamp));
+  }
   say(!!docCard, "文档库出现自检文档");
   if (docCard) {
     await click(docCard);
@@ -4056,7 +4419,7 @@ async function deepSelfTest(ctx) {
   // E 图谱生成 + 条目 + 点节点详情
   await click(nav("graph"));
   await sleep(1000);
-  say(!!document.querySelector("#docgraph-svg"), "文档关系图渲染");
+  say(!document.querySelector("#docgraph-svg") && !!document.querySelector("[data-inner-doc]"), "文档列表入口（无总览画布）");
   const genBtn = [...document.querySelectorAll("button")]
     .find(b => b.textContent.includes("生成图谱"));
   const sel = $("#graph-archive");
@@ -4104,7 +4467,7 @@ async function deepSelfTest(ctx) {
   await click(nav("tasks"));
   await sleep(800);
   const bell = [...document.querySelectorAll("#task-list button")]
-    .find(b => b.textContent.includes("🔔"));
+    .find(b => (b.title || "").includes("闹钟"));
   if (bell) {
     await click(bell);
     await sleep(600);
@@ -4126,6 +4489,15 @@ async function deepSelfTest(ctx) {
     search.value = "";
     search.dispatchEvent(new Event("input", {bubbles: true}));
   }
+  // 清理自检产物，不污染用户文档库/闪卡库
+  await api("/api/documents/" + encodeURIComponent("自检" + stamp + ".md"),
+    {method: "DELETE"}).catch(() => {});
+  if (card.ok && card.data && card.data.id)
+    await api("/api/flashcards/" + card.data.id,
+      {method: "DELETE"}).catch(() => {});
+  const left = await get("/api/documents");
+  say(!left.documents.some(d => d.filename.includes("自检" + stamp)),
+    "自检文档已清理");
 }
 
 autoRefresh();

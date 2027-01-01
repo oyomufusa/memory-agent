@@ -142,6 +142,53 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "search_literature",
+            "description": "按用户需求联网找文献（Crossref + Semantic "
+                           "Scholar 双源）。用户要找论文/文献/相关研究、"
+                           "写综述、补参考文献时用：先把需求拆成 1-5 个"
+                           "检索词（中英文都可，英文召回更好）放进 "
+                           "queries 一次批量查。返回标题/作者/年份/被引/"
+                           "摘要/DOI/链接，以及知网、谷歌学术的官方"
+                           "搜索链接。只依据返回结果介绍文献，不要编造。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "queries": {"type": "array",
+                                "items": {"type": "string"},
+                                "description": "1-5 个检索词"},
+                    "limit": {"type": "integer",
+                              "description": "每个检索词返回条数，默认 6"},
+                },
+                "required": ["queries"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "import_literature",
+            "description": "把 search_literature 找到的一篇文献导入"
+                           "文档库（元数据+摘要拆知识点存档）。用户说"
+                           "保存/导入某篇，或要求把找到的文献存下来时用，"
+                           "字段照抄检索结果，不要改写。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "authors": {"type": "string"},
+                    "year": {"type": "integer"},
+                    "venue": {"type": "string"},
+                    "doi": {"type": "string"},
+                    "abstract": {"type": "string"},
+                    "url": {"type": "string"},
+                },
+                "required": ["title"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "fetch_github",
             "description": "抓取 GitHub 仓库或文件链接，拆成知识点存档，"
                            "并返回内容节选供总结。用户给出 github.com 链接时用。",
@@ -223,6 +270,47 @@ def execute_tool(store: MemoryStore, name: str, args: dict) -> dict:
             return task or {"error": "待办不存在"}
         if name == "delete_task":
             return {"deleted": store.delete_task(int(args["task_id"]))}
+        if name == "search_literature":
+            from .literature import search_literature
+
+            queries = [q for q in (args.get("queries") or [])
+                       if isinstance(q, str) and q.strip()][:5]
+            if not queries and args.get("query"):
+                queries = [args["query"]]
+            limit = min(int(args.get("limit") or 6), 12)
+            seen, results, links = set(), [], {}
+            for q in queries:
+                found = search_literature(q, limit)
+                links[q] = found["links"]
+                for r in found["results"]:
+                    key = r["doi"].lower() or r["title"].lower()
+                    if key not in seen:
+                        seen.add(key)
+                        results.append({**r,
+                                        "abstract": r["abstract"][:500]})
+            return {"results": results[:20], "official_links": links,
+                    "note": "知网/谷歌学术无公开接口，official_links "
+                            "是预填关键词的官方搜索链接，可给用户点开"
+                            "用学校账号看全文。"}
+        if name == "import_literature":
+            import re as _re
+
+            from .ingest import import_document
+
+            title = (args.get("title") or "").strip()
+            if not title:
+                return {"error": "缺少 title"}
+            text = (f"# {title}\n\n作者：{args.get('authors', '')}\n"
+                    f"年份：{args.get('year') or ''}\n"
+                    f"来源：{args.get('venue', '')}\n"
+                    f"DOI：{args.get('doi', '')}\n"
+                    f"链接：{args.get('url', '')}\n\n## 摘要\n"
+                    f"{args.get('abstract') or '（无摘要，点链接看原文）'}")
+            name_ = _re.sub(r'[\\/:*?"<>|]', "_", title)[:60] + ".md"
+            report = import_document(store, name_,
+                                     text.encode("utf-8"),
+                                     archive_id=store.archive_id)
+            return {"imported": name_, "chunks": report["chunks"]}
         if name == "fetch_github":
             from .github_import import import_github
 

@@ -309,6 +309,12 @@ try:
         page.fill("#path-to", "video")
         page.click("text=查关联路径")
         page.wait_for_timeout(1200)
+        # 文献检索入口
+        page.evaluate("showPage('docs')")
+        page.wait_for_timeout(600)
+        check("文献检索入口存在",
+              page.locator("#lit-query").count() == 1
+              and page.locator("text=谷歌学术").count() >= 1)
         check("图谱多跳推理有结果",
               len(page.inner_text("#path-result")) > 0,
               page.inner_text("#path-result"))

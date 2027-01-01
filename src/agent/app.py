@@ -5,8 +5,10 @@
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
+import uuid
 import queue
 import threading
 from dataclasses import asdict
@@ -106,6 +108,12 @@ class ChatRequest(BaseModel):
 def index() -> FileResponse:
     return FileResponse(STATIC / "index.html",
                         headers={"Cache-Control": "no-store"})
+
+
+@app.get("/InterVariable.woff2")
+def inter_font() -> FileResponse:
+    return FileResponse(STATIC / "InterVariable.woff2", media_type="font/woff2",
+                        headers={"Cache-Control": "public, max-age=31536000"})
 
 
 @app.get("/manifest.json")
@@ -690,10 +698,17 @@ class TranslateRequest(BaseModel):
 
 @app.post("/api/translate")
 def translate(req: TranslateRequest) -> dict:
-    model = _model_or_503(max_attempts=2, timeout=30)
     text = req.text.strip()[:6000]
     if not text:
         raise HTTPException(400, "没有要翻译的文字")
+    store = get_store()
+    try:
+        cached = store.get_translation(text, req.target)
+    finally:
+        store.close()
+    if cached:
+        return {"translation": cached, "cached": True}
+    model = _model_or_503(max_attempts=1, timeout=20)
     try:
         result = model.chat([
             {"role": "system", "content":
@@ -712,6 +727,11 @@ def translate(req: TranslateRequest) -> dict:
         translation = (result.get("content") or "").strip()
     if not translation:
         raise HTTPException(502, "模型没返回译文，换个模型预设再试")
+    store = get_store()
+    try:
+        store.save_translation(text, req.target, translation)
+    finally:
+        store.close()
     return {"translation": translation}
 
 
@@ -882,6 +902,16 @@ def flashcards_delete(card_id: int) -> dict:
     store = get_store()
     try:
         return {"deleted": store.delete_flashcard(card_id)}
+    finally:
+        store.close()
+
+
+@app.delete("/api/flashcard-groups/{archive_id}")
+def flashcard_group_delete(archive_id: str) -> dict:
+    aid = None if archive_id == "none" else int(archive_id)
+    store = get_store()
+    try:
+        return {"deleted": store.delete_flashcard_group(aid)}
     finally:
         store.close()
 
@@ -1088,16 +1118,54 @@ class MarkRequest(BaseModel):
     color: str = "yellow"
     page: int | None = None
     rects: str | None = None
+    kind: str = "text"
+    image: str | None = None  # data URL，kind=image 时必填
+
+
+def _mark_image_dir() -> Path:
+    db = Path(os.environ.get("MEMORY_DB", "data/memory.db"))
+    return db.parent / "mark-images"
 
 
 @app.post("/api/marks")
 def add_mark(req: MarkRequest) -> dict:
+    image_name = None
+    if req.kind == "image":
+        if not req.image or "," not in req.image:
+            raise HTTPException(400, "图片标记缺少截图数据")
+        try:
+            raw = base64.b64decode(req.image.split(",", 1)[1], validate=True)
+        except Exception:
+            raise HTTPException(400, "截图数据不是有效 base64")
+        if len(raw) > 5 * 1024 * 1024:
+            raise HTTPException(400, "截图超过 5MB")
+        if not raw.startswith(b"\x89PNG"):
+            raise HTTPException(400, "截图必须是 PNG")
+        d = _mark_image_dir(); d.mkdir(parents=True, exist_ok=True)
+        image_name = uuid.uuid4().hex + ".png"
+        (d / image_name).write_bytes(raw)
     store = get_store()
     try:
         return store.add_mark(req.filename, req.text, req.archive_id,
-                              req.color, page=req.page, rects=req.rects)
+                              req.color, page=req.page, rects=req.rects,
+                              kind=req.kind, image=image_name)
     finally:
         store.close()
+
+
+@app.get("/api/marks/{mark_id}/image")
+def mark_image(mark_id: int) -> FileResponse:
+    store = get_store()
+    try:
+        mark = store.get_mark(mark_id)
+    finally:
+        store.close()
+    if not mark or not mark.get("image"):
+        raise HTTPException(404, "该标注没有图片")
+    path = _mark_image_dir() / Path(mark["image"]).name
+    if not path.exists():
+        raise HTTPException(404, "图片文件已丢失")
+    return FileResponse(path, media_type="image/png")
 
 
 @app.get("/api/marks")
@@ -1113,9 +1181,14 @@ def marks(archive_id: int | None = None) -> dict:
 def delete_mark(mark_id: int) -> dict:
     store = get_store()
     try:
-        return {"deleted": store.delete_mark(mark_id)}
+        mark = store.get_mark(mark_id)
+        deleted = store.delete_mark(mark_id)
     finally:
         store.close()
+    if deleted and mark and mark.get("image"):
+        (_mark_image_dir() / Path(mark["image"]).name).unlink(
+            missing_ok=True)
+    return {"deleted": deleted}
 
 
 @app.get("/api/graphs")
@@ -1152,6 +1225,41 @@ def graph(archive_id: int | None = None, regenerate: bool = False,
             store.save_graph(archive_id, data)
             data = store.load_graph(archive_id) or data
         return data
+    finally:
+        store.close()
+
+
+@app.get("/api/literature/search")
+def literature_search(q: str) -> dict:
+    from .literature import search_literature
+    return search_literature(q)
+
+
+class LiteratureImport(BaseModel):
+    title: str
+    authors: str = ""
+    year: int | None = None
+    venue: str = ""
+    doi: str = ""
+    abstract: str = ""
+    url: str = ""
+    archive_id: int | None = None
+
+
+@app.post("/api/literature/import")
+def literature_import(req: LiteratureImport) -> dict:
+    """把检索到的文献（元数据+摘要）导入文档库，拆知识点存档。"""
+    import re as _re
+    text = (f"# {req.title}\n\n"
+            f"作者：{req.authors}\n年份：{req.year or ''}\n"
+            f"来源：{req.venue}\nDOI：{req.doi}\n链接：{req.url}\n\n"
+            f"## 摘要\n{req.abstract or '（无摘要，点链接看原文）'}")
+    name = _re.sub(r'[\\/:*?"<>|]', "_", req.title)[:60] + ".md"
+    store = get_store()
+    try:
+        report = import_document(store, name, text.encode("utf-8"),
+                                 archive_id=req.archive_id)
+        return {"ok": True, "filename": name, **report}
     finally:
         store.close()
 

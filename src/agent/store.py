@@ -268,6 +268,12 @@ class MemoryStore:
             self.conn.execute("ALTER TABLE marks ADD COLUMN page INTEGER")
         if "rects" not in mcols:
             self.conn.execute("ALTER TABLE marks ADD COLUMN rects TEXT")
+        if "kind" not in mcols:
+            self.conn.execute(
+                "ALTER TABLE marks ADD COLUMN kind TEXT DEFAULT 'text'")
+        if "image" not in mcols:
+            self.conn.execute(
+                "ALTER TABLE marks ADD COLUMN image TEXT")
         self.conn.execute(
             """
             CREATE TABLE IF NOT EXISTS mindmaps (
@@ -352,6 +358,11 @@ class MemoryStore:
             cur = self.conn.execute(
                 "DELETE FROM memories WHERE archive_id = ?", (archive_id,))
             removed["memories"] = cur.rowcount
+            # 图谱/脑图/文档关系/标注跟随对话一起删，不留孤儿条目
+            for table in ("graphs", "mindmaps", "doc_edges", "marks"):
+                self.conn.execute(
+                    f"DELETE FROM {table} WHERE archive_id = ?",
+                    (archive_id,))
         else:
             self.conn.execute(
                 "UPDATE memories SET archive_id = NULL WHERE archive_id = ?",
@@ -547,16 +558,23 @@ class MemoryStore:
     def add_mark(self, filename: str, text: str,
                  archive_id: int | None = None,
                  color: str = "yellow", page: int | None = None,
-                 rects: str | None = None) -> dict:
+                 rects: str | None = None, kind: str = "text",
+                 image: str | None = None) -> dict:
         cur = self.conn.execute(
             "INSERT INTO marks (archive_id, filename, text, color, page,"
-            " rects, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            " rects, kind, image, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
             (archive_id, filename, text.strip(), color or "yellow",
-             page, rects, _now()))
+             page, rects, kind or "text", image, _now()))
         self.conn.commit()
         return {"id": cur.lastrowid, "filename": filename,
                 "text": text.strip(), "archive_id": archive_id,
-                "color": color or "yellow", "page": page, "rects": rects}
+                "color": color or "yellow", "page": page, "rects": rects,
+                "kind": kind or "text", "image": image}
+
+    def get_mark(self, mark_id: int) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM marks WHERE id = ?", (mark_id,)).fetchone()
+        return dict(row) if row else None
 
     def list_marks(self, archive_id: int | None = None) -> list[dict]:
         if archive_id is None:
@@ -755,6 +773,11 @@ class MemoryStore:
 
     def list_graphs(self) -> list[dict]:
         import json as _json
+        # 清理旧版本删对话时遗留的孤儿图谱
+        self.conn.execute(
+            "DELETE FROM graphs WHERE archive_id NOT IN"
+            " (SELECT id FROM archives)")
+        self.conn.commit()
         rows = self.conn.execute(
             "SELECT g.archive_id, g.data, g.generated_at, a.title"
             " FROM graphs g LEFT JOIN archives a ON a.id = g.archive_id"
@@ -1110,6 +1133,38 @@ class MemoryStore:
         marks = ",".join("?" * len(card_ids))
         cur = self.conn.execute(
             f"DELETE FROM flashcards WHERE id IN ({marks})", card_ids)
+        self.conn.commit()
+        return cur.rowcount
+
+    def get_translation(self, text: str, target: str) -> str | None:
+        import hashlib
+        key = hashlib.sha256(f"{target}\n{text}".encode()).hexdigest()
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS translations"
+            " (key TEXT PRIMARY KEY, result TEXT, created_at TEXT)")
+        row = self.conn.execute(
+            "SELECT result FROM translations WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def save_translation(self, text: str, target: str, result: str) -> None:
+        import hashlib
+        key = hashlib.sha256(f"{target}\n{text}".encode()).hexdigest()
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS translations"
+            " (key TEXT PRIMARY KEY, result TEXT, created_at TEXT)")
+        self.conn.execute(
+            "INSERT OR REPLACE INTO translations VALUES (?,?,?)",
+            (key, result, _now()))
+        self.conn.commit()
+
+    def delete_flashcard_group(self, archive_id) -> int:
+        """删整个对话闪卡库（archive_id 为 None 时删未归入对话的）。"""
+        if archive_id is None:
+            cur = self.conn.execute(
+                "DELETE FROM flashcards WHERE archive_id IS NULL")
+        else:
+            cur = self.conn.execute(
+                "DELETE FROM flashcards WHERE archive_id = ?", (archive_id,))
         self.conn.commit()
         return cur.rowcount
 
